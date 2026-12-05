@@ -158,7 +158,13 @@ class FavoriteViewModel(
     fun createFolder(name: String) {
         viewModelScope.launch {
             repository.createFolder(name)
-                .onSuccess { message.value = "已创建「${name.trim()}」" }
+                .onSuccess { id ->
+                    // Switch to the folder just created. Leaving the selection behind made
+                    // the new folder look like it had not been created: the strip scrolled
+                    // it off screen and the grid stayed on "全部收藏".
+                    selectedFolder.value = id
+                    message.value = "已创建「${name.trim()}」"
+                }
                 .onFailure { message.value = it.message ?: "创建失败" }
         }
     }

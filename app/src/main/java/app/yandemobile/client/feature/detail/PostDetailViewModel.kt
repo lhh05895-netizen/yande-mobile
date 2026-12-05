@@ -7,11 +7,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.yandemobile.client.YandeApplication
 import app.yandemobile.client.core.data.DownloadRepository
+import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.data.FavoriteRepository
 import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.data.HistoryRepository
 import app.yandemobile.client.core.data.PostRepository
 import app.yandemobile.client.core.data.SettingsRepository
+import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.model.TagQuery
@@ -34,6 +36,15 @@ data class PostDetailUiState(
     val galleryQuery: TagQuery = TagQuery(),
     /** Whether the currently displayed post is favourited. */
     val isFavorite: Boolean = false,
+    /** Folder the current post is filed under, when favourited. */
+    val favoriteFolderId: Long = FavoriteFolderEntity.DEFAULT_FOLDER_ID,
+    /**
+     * Folders the "save to" sheet can offer.
+     *
+     * Excludes the built-in bucket: it is the absence of a folder, and listing it beside
+     * real folders makes "which one am I in" harder to read than it needs to be.
+     */
+    val folders: List<FavoriteFolder> = emptyList(),
     /** True while a download is running, so the button can show progress. */
     val isDownloading: Boolean = false,
     /** One-shot message for the snackbar. */
@@ -77,6 +88,16 @@ class PostDetailViewModel(
 
     init {
         load()
+
+        // Folder list for the "save to" sheet. Watched rather than fetched on demand so a
+        // folder created on the favourites screen shows up here without a restart.
+        viewModelScope.launch {
+            favorites.observeFolders().collect { all ->
+                _uiState.update {
+                    it.copy(folders = all.filterNot { folder -> folder.isDefault })
+                }
+            }
+        }
     }
 
     private fun load() {
@@ -186,6 +207,43 @@ class PostDetailViewModel(
         }
     }
 
+    /**
+     * Saves the current post into [folderId], creating the favourite if needed.
+     *
+     * This is the entry point behind the folder picker. Choosing a folder while the post
+     * is already favourited moves it, so "save here" behaves the same whether the heart
+     * was empty or not.
+     */
+    fun favoriteInto(folderId: Long) {
+        val post = _uiState.value.currentPost ?: return
+        viewModelScope.launch {
+            val alreadyFavorite = _uiState.value.isFavorite
+
+            val saved = if (alreadyFavorite) {
+                Result.success(true)
+            } else {
+                favorites.toggle(post)
+            }
+
+            saved.onSuccess {
+                favorites.moveToFolder(post.id, folderId).onSuccess {
+                    observeFavoriteState()
+                    _uiState.update {
+                        it.copy(
+                            isFavorite = true,
+                            favoriteFolderId = folderId,
+                            message = if (alreadyFavorite) "已移动" else "已收藏",
+                        )
+                    }
+                }.onFailure {
+                    _uiState.update { it.copy(message = "移动失败") }
+                }
+            }.onFailure {
+                _uiState.update { it.copy(message = "收藏失败") }
+            }
+        }
+    }
+
     fun toggleFavorite() {
         val post = _uiState.value.currentPost ?: return
         viewModelScope.launch {
@@ -198,6 +256,9 @@ class PostDetailViewModel(
                     _uiState.update {
                         it.copy(
                             isFavorite = nowFavorite,
+                            // A fresh save always lands in the default bucket, because the
+                            // heart itself carries no folder choice.
+                            favoriteFolderId = FavoriteFolderEntity.DEFAULT_FOLDER_ID,
                             message = if (nowFavorite) "已收藏" else "已取消收藏",
                         )
                     }

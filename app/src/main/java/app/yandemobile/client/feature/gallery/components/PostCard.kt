@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,13 +101,22 @@ fun PostCard(
                 }
             ),
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
+        // `remember` on the request and the url is what keeps scrolling smooth. Building an
+        // ImageRequest on every recomposition allocates a new key, so Coil treats each
+        // frame as a fresh load and restarts the crossfade - which is exactly the stutter
+        // a long page produces. Keyed on the two inputs that actually change.
+        val imageUrl = remember(post.id, quality) { post.imageUrl(quality) }
+        val request = remember(imageUrl) {
+            ImageRequest.Builder(context)
                 // Which rendition is decided by the caller from the user's grid-quality
                 // setting; `preview_url` (150px) is too small for a ~500px cell.
-                .data(post.imageUrl(quality))
+                .data(imageUrl)
                 .crossfade(true)
-                .build(),
+                .build()
+        }
+
+        AsyncImage(
+            model = request,
             contentDescription = "post ${post.id}",
             contentScale = ContentScale.Crop,
             modifier = Modifier

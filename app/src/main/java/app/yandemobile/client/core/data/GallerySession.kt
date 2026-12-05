@@ -36,6 +36,20 @@ class GallerySession {
     }
 
     /**
+     * Forgets one gallery.
+     *
+     * Used when a screen wants a fresh fetch from a source that is cached on purpose. The
+     * ranking screen caches per period so stepping between them is free, but a ranking
+     * goes stale, so an explicit refresh has to clear the entry first - otherwise the
+     * loader would just read the same list back.
+     */
+    fun drop(key: String) {
+        val current = _galleries.value
+        if (!current.containsKey(key)) return
+        _galleries.value = current - key
+    }
+
+    /**
      * Drops galleries no longer referenced by the back stack.
      *
      * Without this, every tag the user ever visited would keep up to a few hundred posts

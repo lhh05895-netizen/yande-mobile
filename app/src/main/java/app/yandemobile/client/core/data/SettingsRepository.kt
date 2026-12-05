@@ -35,6 +35,8 @@ enum class ContentFilter {
     SAFE,
     SAFE_AND_QUESTIONABLE,
     ALL,
+    /** Everything except safe; the inverse of [SAFE]. */
+    QUESTIONABLE_AND_EXPLICIT,
     ;
 
     /**
@@ -48,6 +50,26 @@ enum class ContentFilter {
         SAFE -> rating == Rating.SAFE
         SAFE_AND_QUESTIONABLE -> rating != Rating.EXPLICIT
         ALL -> true
+        QUESTIONABLE_AND_EXPLICIT -> rating != Rating.SAFE
+    }
+
+    /**
+     * Whether moving from [from] to this filter admits more content than before.
+     *
+     * Expressed as "which ratings are newly allowed" instead of comparing ordinal values.
+     * The enum is not a single axis - [QUESTIONABLE_AND_EXPLICIT] sits beside [SAFE] rather
+     * than above it - so declaration order would answer questions nobody asked.
+     */
+    fun widens(from: ContentFilter): Boolean {
+        if (this == from) return false
+        // Anything that starts admitting EXPLICIT is the case worth confirming.
+        val admitsExplicitNow = this != SAFE && this != SAFE_AND_QUESTIONABLE
+        val admittedExplicitBefore = from != SAFE && from != SAFE_AND_QUESTIONABLE
+        if (admitsExplicitNow && !admittedExplicitBefore) return true
+
+        // Selecting the sensitive-only view also deserves a confirmation, because it hides
+        // everything the user was looking at a moment ago. Equality was already excluded.
+        return this == QUESTIONABLE_AND_EXPLICIT
     }
 
     companion object {

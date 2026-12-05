@@ -1,5 +1,6 @@
 package app.yandemobile.client.feature.settings
 
+import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -50,6 +52,7 @@ import app.yandemobile.client.core.data.ThemeMode
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.util.ImageCacheManager
 import app.yandemobile.client.ui.theme.AppSettingsUiState
+import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
 import app.yandemobile.client.ui.theme.ThemeViewModel
@@ -101,10 +104,21 @@ fun SettingsScreen(
     // by accident, so it is gated behind an explicit confirmation.
     var pendingFilter by remember { mutableStateOf<ContentFilter?>(null) }
 
+    // Which picker is open, if any. One slot rather than a boolean per group: two sheets
+    // can never be open at once, and a single value makes that impossible by construction.
+    var sheet by remember { mutableStateOf<SettingsSheet?>(null) }
+
     pendingFilter?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingFilter = null },
-            title = { Text("显示更多内容？") },
+            title = {
+                Text(
+                    when (target) {
+                        ContentFilter.QUESTIONABLE_AND_EXPLICIT -> "只显示敏感内容？"
+                        else -> "显示更多内容？"
+                    }
+                )
+            },
             text = {
                 Text(
                     when (target) {
@@ -113,6 +127,11 @@ fun SettingsScreen(
 
                         ContentFilter.ALL ->
                             "将显示包括 Explicit 在内的全部内容。"
+
+                        // Not "more content" but "different content", so the wording says
+                        // what will actually disappear rather than what will be added.
+                        ContentFilter.QUESTIONABLE_AND_EXPLICIT ->
+                            "将隐藏全部 Safe 内容，只保留存疑和限制级图片。"
 
                         ContentFilter.SAFE -> ""
                     }
@@ -142,148 +161,78 @@ fun SettingsScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState()),
         ) {
+            // Ordered by how often each one is touched: appearance first, because it is
+            // the only group a user revisits deliberately; storage and version last,
+            // because they are read once in a while at most.
+
             SectionHeader("外观")
-            ThemeMode.entries.forEach { mode ->
-                RadioRow(
-                    label = mode.label(),
-                    selected = settings.themeMode == mode,
-                    onSelect = { onThemeMode(mode) },
-                )
-            }
+            ValueRow(
+                title = "主题",
+                value = settings.themeMode.label(),
+                onClick = { sheet = SettingsSheet.Theme },
+                testTag = TAG_THEME,
+            )
             SwitchRow(
                 title = "动态取色",
-                subtitle = "使用壁纸颜色（Android 12+），会覆盖品牌色",
+                subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    "跟随壁纸颜色，会覆盖主题配色"
+                } else {
+                    "需要 Android 12 及以上系统"
+                },
                 checked = settings.dynamicColor,
+                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                 onCheckedChange = onDynamicColor,
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("布局")
-            GridStyle.entries.forEach { style ->
-                RadioRow(
-                    label = style.label(),
-                    selected = settings.gridStyle == style,
-                    onSelect = { onGridStyle(style) },
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "图片间距",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${settings.gridSpacing} dp",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-            ) {
-                listOf(
-                    SettingsRepository.MIN_GRID_SPACING,
-                    8,
-                    SettingsRepository.MAX_GRID_SPACING,
-                ).distinct().forEach { value ->
-                    TextButton(onClick = { onGridSpacing(value) }) {
-                        Text(
-                            text = "$value",
-                            color = if (settings.gridSpacing == value) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                }
-            }
+            SectionHeader("浏览")
+            ValueRow(
+                title = "网格布局",
+                value = settings.gridStyle.label(),
+                onClick = { sheet = SettingsSheet.Grid },
+                testTag = TAG_GRID_STYLE,
+            )
+            ValueRow(
+                title = "图片间距",
+                value = "${settings.gridSpacing} 像素",
+                onClick = { sheet = SettingsSheet.Spacing },
+                testTag = TAG_GRID_SPACING,
+            )
+            ValueRow(
+                title = "列表画质",
+                value = settings.gridQuality.gridLabel(),
+                onClick = { sheet = SettingsSheet.GridQuality },
+                testTag = TAG_GRID_QUALITY,
+            )
+            ValueRow(
+                title = "详情页画质",
+                value = settings.imageQuality.imageLabel(),
+                onClick = { sheet = SettingsSheet.ImageQuality },
+                testTag = TAG_IMAGE_QUALITY,
+            )
+            Hint("列表画质影响浏览时的流量；详情页画质只在你点开大图时生效。")
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("图片")
-
-            // Two quality settings, because the two surfaces have very different costs:
-            // the grid loads dozens of images per scroll, the pager loads one.
-            Text(
-                text = "列表画质",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = Spacing.lg, top = Spacing.xs),
+            SectionHeader("内容")
+            ValueRow(
+                title = "内容过滤",
+                value = settings.contentFilter.label(),
+                onClick = { sheet = SettingsSheet.Content },
+                testTag = TAG_CONTENT_FILTER,
             )
-            ImageQuality.entries.forEach { quality ->
-                RadioRow(
-                    label = quality.gridLabel(),
-                    selected = settings.gridQuality == quality,
-                    onSelect = { onGridQuality(quality) },
-                )
-            }
-
-            Text(
-                text = "详情页画质",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = Spacing.lg, top = Spacing.md),
-            )
-            ImageQuality.entries.forEach { quality ->
-                RadioRow(
-                    label = quality.imageLabel(),
-                    selected = settings.imageQuality == quality,
-                    onSelect = { onImageQuality(quality) },
-                )
-            }
-
-            Text(
-                text = "列表画质影响浏览时的流量与清晰度；详情页画质只在你点开大图时生效。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            Hint("默认只请求安全内容，因此列表会比网页少。想看与网页一致的结果，选「全部内容」。")
+            BlacklistRow(
+                count = settings.blockedTags.size,
+                onClick = { sheet = SettingsSheet.Blacklist },
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SectionHeader("存储")
             CacheRow(
                 stats = settings.cacheStats,
                 isClearing = settings.isClearingCache,
                 onClear = onClearCache,
             )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("内容")
-            ContentFilter.entries.forEach { filter ->
-                RadioRow(
-                    label = filter.label(),
-                    selected = settings.contentFilter == filter,
-                    onSelect = {
-                        // Narrowing is always allowed; widening needs confirmation.
-                        if (filter.ordinal > settings.contentFilter.ordinal) {
-                            pendingFilter = filter
-                        } else {
-                            onContentFilter(filter)
-                        }
-                    },
-                )
-            }
-            Text(
-                text = "默认仅显示 Safe 内容。yande.re 为第三方图站，内容由网站提供。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
-            )
-
-            BlacklistSection(
-                blocked = settings.blockedTags,
-                onAdd = onBlockTag,
-                onRemove = onUnblockTag,
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("数据")
             DataRow(
                 hasBackup = settings.hasDatabaseBackup,
                 onBackup = onBackupData,
@@ -291,15 +240,91 @@ fun SettingsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SectionHeader("关于")
-            InfoRow("Yande Mobile", "非官方第三方客户端，与 yande.re 无关联")
-            InfoRow("数据来源", "图片与标签均来自 yande.re 公共 API")
-            ActionRow(
+            ValueRow(
                 title = "检查更新",
-                subtitle = "当前版本 ${BuildConfig.VERSION_NAME}",
+                value = "当前 ${BuildConfig.VERSION_NAME}",
                 onClick = onCheckUpdate,
                 testTag = TAG_CHECK_UPDATE,
             )
+            InfoRow("Yande Mobile", "非官方客户端，与 yande.re 无关联")
+            InfoRow("数据来源", "图片与标签均来自 yande.re 公共 API")
         }
+    }
+
+    // Every choice lives in a sheet rather than in the list. The page then stays short
+    // enough to scan, and a group of four options costs one tap instead of eight rows of
+    // chrome that the user has to scroll past to reach anything else.
+    when (sheet) {
+        null -> Unit
+
+        SettingsSheet.Theme -> ChoiceSheet(
+            title = "主题",
+            options = ThemeMode.entries.map { it to it.label() },
+            selected = settings.themeMode,
+            onSelect = onThemeMode,
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.Grid -> ChoiceSheet(
+            title = "网格布局",
+            options = GridStyle.entries.map { it to it.label() },
+            selected = settings.gridStyle,
+            onSelect = onGridStyle,
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.Spacing -> ChoiceSheet(
+            title = "图片间距",
+            options = listOf(
+                SettingsRepository.MIN_GRID_SPACING to "紧凑",
+                8 to "标准",
+                SettingsRepository.MAX_GRID_SPACING to "宽松",
+            ),
+            selected = settings.gridSpacing,
+            onSelect = onGridSpacing,
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.GridQuality -> ChoiceSheet(
+            title = "列表画质",
+            options = ImageQuality.entries.map { it to it.gridLabel() },
+            selected = settings.gridQuality,
+            onSelect = onGridQuality,
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.ImageQuality -> ChoiceSheet(
+            title = "详情页画质",
+            options = ImageQuality.entries.map { it to it.imageLabel() },
+            selected = settings.imageQuality,
+            onSelect = onImageQuality,
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.Content -> ChoiceSheet(
+            title = "内容过滤",
+            options = ContentFilter.entries.map { it to it.label() },
+            selected = settings.contentFilter,
+            onSelect = { filter ->
+                // Widening is gated behind a confirmation. Compared by meaning rather than
+                // by ordinal: "排除安全内容" is not a step on the same scale as the
+                // others, so its declaration order would produce the wrong answer.
+                if (filter.widens(settings.contentFilter)) {
+                    pendingFilter = filter
+                } else {
+                    onContentFilter(filter)
+                    sheet = null
+                }
+            },
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.Blacklist -> BlacklistSheet(
+            blocked = settings.blockedTags,
+            onAdd = onBlockTag,
+            onRemove = onUnblockTag,
+            onDismiss = { sheet = null },
+        )
     }
 }
 
@@ -341,77 +366,6 @@ private fun CacheRow(
                 onClick = onClear,
                 modifier = Modifier.testTag(TAG_CLEAR_CACHE),
             ) { Text("清除") }
-        }
-    }
-}
-
-/**
- * Tag blacklist editor.
- *
- * Blocked tags are applied to every request as `-tag` and re-checked on the response, so the
- * effect is immediate on the next load rather than only on fresh searches.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun BlacklistSection(
-    blocked: List<String>,
-    onAdd: (String) -> Unit,
-    onRemove: (String) -> Unit,
-) {
-    var showAdd by remember { mutableStateOf(false) }
-
-    if (showAdd) {
-        TagInputDialog(
-            onConfirm = { tag ->
-                onAdd(tag)
-                showAdd = false
-            },
-            onDismiss = { showAdd = false },
-        )
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = Spacing.lg, end = Spacing.sm, top = Spacing.md),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "标签黑名单",
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = { showAdd = true }) { Text("添加") }
-    }
-
-    if (blocked.isEmpty()) {
-        Text(
-            text = "被屏蔽的标签不会出现在任何列表里。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-        )
-    } else {
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-        ) {
-            blocked.forEach { tag ->
-                InputChip(
-                    selected = true,
-                    onClick = { onRemove(tag) },
-                    label = { Text(tag) },
-                    trailingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "取消屏蔽 $tag",
-                            modifier = Modifier.size(InputChipDefaults.IconSize),
-                        )
-                    },
-                )
-            }
         }
     }
 }
@@ -469,13 +423,20 @@ private fun ThemeMode.label(): String = when (this) {
     ThemeMode.SYSTEM -> "跟随系统"
     ThemeMode.LIGHT -> "浅色"
     ThemeMode.DARK -> "深色"
-    ThemeMode.AMOLED -> "纯黑（AMOLED）"
+    ThemeMode.AMOLED -> "纯黑（省电）"
 }
 
 /** Test tag for the cache-clear action, so instrumentation need not match on screen text. */
 const val TAG_CLEAR_CACHE = "settings_clear_cache"
 const val TAG_CHECK_UPDATE = "settings_check_update"
 const val TAG_BACKUP_DATA = "settings_backup_data"
+const val TAG_THEME = "settings_theme"
+const val TAG_GRID_STYLE = "settings_grid_style"
+const val TAG_GRID_SPACING = "settings_grid_spacing"
+const val TAG_GRID_QUALITY = "settings_grid_quality"
+const val TAG_IMAGE_QUALITY = "settings_image_quality"
+const val TAG_CONTENT_FILTER = "settings_content_filter"
+const val TAG_BLACKLIST = "settings_blacklist"
 
 private fun GridStyle.label(): String = when (this) {
     GridStyle.STAGGERED -> "瀑布流"
@@ -483,23 +444,31 @@ private fun GridStyle.label(): String = when (this) {
     GridStyle.THREE_COLUMNS -> "三列网格"
 }
 
+/**
+ * Rating tiers in plain Chinese.
+ *
+ * The site's own words (Safe / Questionable / Explicit) are left out on purpose: they are
+ * English labels for a three-step scale, and a settings screen that mixes them with the
+ * surrounding Chinese reads as half-translated.
+ */
 private fun ContentFilter.label(): String = when (this) {
-    ContentFilter.SAFE -> "仅 Safe"
-    ContentFilter.SAFE_AND_QUESTIONABLE -> "Safe + Questionable"
+    ContentFilter.SAFE -> "仅安全内容"
+    ContentFilter.SAFE_AND_QUESTIONABLE -> "安全 + 存疑"
     ContentFilter.ALL -> "全部内容"
+    ContentFilter.QUESTIONABLE_AND_EXPLICIT -> "排除安全内容"
 }
 
 private fun ImageQuality.imageLabel(): String = when (this) {
-    ImageQuality.PREVIEW -> "预览"
-    ImageQuality.SAMPLE -> "中等（推荐）"
-    ImageQuality.JPEG -> "高清"
+    ImageQuality.PREVIEW -> "省流量（约 300 像素）"
+    ImageQuality.SAMPLE -> "标准（约 1500 像素）"
+    ImageQuality.JPEG -> "高清（原尺寸）"
     ImageQuality.ORIGINAL -> "原图（流量最大）"
 }
 
 /** Grid labels spell out the pixel size, because that is what "blurry" actually means. */
 private fun ImageQuality.gridLabel(): String = when (this) {
-    ImageQuality.PREVIEW -> "省流量（300px，可能发糊）"
-    ImageQuality.SAMPLE -> "标准（1500px，推荐）"
+    ImageQuality.PREVIEW -> "省流量（约 300 像素，可能发糊）"
+    ImageQuality.SAMPLE -> "标准（约 1500 像素）"
     ImageQuality.JPEG -> "高清（原尺寸，流量大）"
     ImageQuality.ORIGINAL -> "原图（流量最大）"
 }
@@ -554,25 +523,248 @@ private fun SwitchRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = Sizes.touchTarget)
-            .clickable { onCheckedChange(!checked) }
+            // A disabled row must not react to taps either, otherwise the switch would
+            // call back on a device where the preference cannot do anything.
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = Spacing.lg, vertical = Spacing.md),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
+    }
+}
+
+/** One-line explanatory text, used under the group it describes. */
+@Composable
+private fun Hint(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+    )
+}
+
+/** Every picker the settings screen can open. */
+private enum class SettingsSheet {
+    Theme,
+    Grid,
+    Spacing,
+    GridQuality,
+    ImageQuality,
+    Content,
+    Blacklist,
+}
+
+/**
+ * A setting that shows its current value and opens a picker when tapped.
+ *
+ * This is what keeps the page short: a group of four options costs one row here and one
+ * tap to change, instead of eight rows the user has to scroll past to reach anything else.
+ */
+@Composable
+private fun ValueRow(
+    title: String,
+    value: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = Sizes.touchTarget)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.outline,
+        )
+    }
+}
+
+/**
+ * Bottom sheet listing the options of one setting.
+ *
+ * A modal rather than inline radios because a sheet is dismissed by the same tap that
+ * chooses a value, which is one gesture fewer than scrolling back to where the group was.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> ChoiceSheet(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = Radius.sheetShape,
+    ) {
+        Column(modifier = Modifier.padding(bottom = Spacing.xl)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            )
+            options.forEach { (option, label) ->
+                RadioRow(
+                    label = label,
+                    selected = option == selected,
+                    onSelect = {
+                        onSelect(option)
+                        onDismiss()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Summary row for the blacklist; the tags themselves are edited in a sheet. */
+@Composable
+private fun BlacklistRow(count: Int, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = Sizes.touchTarget)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md)
+            .testTag(TAG_BLACKLIST),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        Text(
+            text = "标签黑名单",
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = if (count == 0) "未设置" else "$count 个",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.outline,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun BlacklistSheet(
+    blocked: List<String>,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var showAdd by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = Radius.sheetShape,
+    ) {
+        Column(modifier = Modifier.padding(bottom = Spacing.xl)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "标签黑名单",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { showAdd = true }) { Text("添加") }
+            }
+
+            Text(
+                text = "被屏蔽的标签不会出现在任何列表里。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.lg),
+            )
+
+            if (blocked.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    blocked.forEach { tag ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemove(tag) },
+                            label = { Text(tag) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "取消屏蔽 $tag",
+                                    modifier = Modifier.size(InputChipDefaults.IconSize),
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAdd) {
+        TagInputDialog(
+            onConfirm = { tag ->
+                onAdd(tag)
+                showAdd = false
+            },
+            onDismiss = { showAdd = false },
+        )
     }
 }
 
@@ -625,43 +817,5 @@ private fun DataRow(
             onClick = onBackup,
             modifier = Modifier.testTag(TAG_BACKUP_DATA),
         ) { Text(if (hasBackup) "重新备份" else "立即备份") }
-    }
-}
-
-/**
- * A tappable row that opens another screen.
- *
- * Visually matches [InfoRow] but carries a chevron, because a row that navigates and a row
- * that only reports must not look identical.
- */
-@Composable
-private fun ActionRow(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    testTag: String,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = Sizes.touchTarget)
-            .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }

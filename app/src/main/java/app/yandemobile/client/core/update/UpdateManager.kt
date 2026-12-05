@@ -130,18 +130,38 @@ class UpdateManager(
      * Turns an updater failure into text a user can act on.
      *
      * Shares [ApiErrors] with the rest of the app so a dropped connection reads the same
-     * here as it does in the gallery, then adds the two cases only this screen can hit:
-     * a 404 means the release feed is misconfigured, and a 403 from GitHub is almost
-     * always rate limiting rather than a permissions problem.
+     * here as it does in the gallery, then adds the three cases only this screen can hit:
+     * a 404 means the release feed is misconfigured, and a 403 from GitHub is almost always
+     * rate limiting rather than a permissions problem.
      */
     private fun describe(error: Throwable): String = when {
         error is HttpException && error.code() == 404 ->
             "未找到发布源，请先配置更新仓库"
 
         error is HttpException && error.code() == 403 ->
-            "请求被 GitHub 拒绝（可能是频率限制），请稍后再试"
+            rateLimitMessage(error)
 
         else -> ApiErrors.toUserMessage(error)
+    }
+
+    /**
+     * Explains a 403 using the reset time GitHub sends with it.
+     *
+     * The anonymous release feed allows 60 requests per hour per IP, shared by every app
+     * behind that address, so a shared network can exhaust it during normal use. Naming
+     * the wait makes the failure actionable instead of mysterious.
+     */
+    private fun rateLimitMessage(error: HttpException): String {
+        val resetAt = error.response()?.headers()?.get("X-RateLimit-Reset")?.toLongOrNull()
+        val minutes = resetAt
+            ?.let { (it - System.currentTimeMillis() / 1000).coerceAtLeast(0) / 60 }
+            ?.toInt()
+
+        return if (minutes != null && minutes > 0) {
+            "检查过于频繁，请 $minutes 分钟后再试"
+        } else {
+            "检查过于频繁，请稍后再试"
+        }
     }
 
     /**

@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -57,12 +58,13 @@ class GalleryViewModel(
     /**
      * Which ratings the server is allowed to return.
      *
-     * Read once and kept in a field rather than re-queried per request: the value only
-     * changes when the user visits settings, in which case the gallery is recreated anyway.
+     * Kept in a field so [buildExpression] can read it synchronously, but kept in sync with
+     * the stored preference: this ViewModel outlives a trip to the settings screen, so the
+     * value must not be captured once at construction.
      */
     private var contentFilter: ContentFilter = ContentFilter.SAFE
 
-    /** Cached copy of the blocked tags; read once at startup. */
+    /** Cached copy of the blocked tags; also kept in sync rather than read once. */
     private var blockedTags: List<String> = emptyList()
 
     private var nextPage = 1
@@ -73,6 +75,24 @@ class GalleryViewModel(
             contentFilter = settings.contentFilter.first()
             blockedTags = blacklist.observeBlocked.first()
             loadFirstPage()
+        }
+
+        // Reload when either gate changes. Without this, switching the content filter in
+        // settings left the current list untouched: the query is only rebuilt when a request
+        // is made, and nothing was making one.
+        viewModelScope.launch {
+            settings.contentFilter.drop(1).collect { updated ->
+                if (updated == contentFilter) return@collect
+                contentFilter = updated
+                loadFirstPage()
+            }
+        }
+        viewModelScope.launch {
+            blacklist.observeBlocked.drop(1).collect { updated ->
+                if (updated == blockedTags) return@collect
+                blockedTags = updated
+                loadFirstPage()
+            }
         }
 
         // Favourite and download state live in their own tables, so they are merged into the

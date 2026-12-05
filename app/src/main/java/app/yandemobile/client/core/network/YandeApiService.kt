@@ -107,9 +107,25 @@ interface YandeApiService {
     companion object {
         const val BASE_URL = "https://yande.re/"
 
-        /** Server-side maximum per request. */
+        /**
+         * Server-side maximum per request.
+         *
+         * Kept as documentation of the hard ceiling rather than as the size actually used;
+         * [DEFAULT_PAGE_SIZE] explains why the app asks for less.
+         */
         const val PAGE_SIZE_MAX = 100
 
+        /**
+         * Rows per request.
+         *
+         * Chosen for frame rate, not for reach. Paging is `page`-indexed and the server
+         * stops returning rows past a depth limit, so a bigger page does reach further -
+         * but every fetched row is also decoded and laid out, and 60 at once produced
+         * visible hitches when a page was appended mid-scroll. 40 was smooth.
+         *
+         * The depth this gives up is real but small: page size 40 still reaches several
+         * thousand posts, which is far past what anyone scrolls in a session.
+         */
         const val DEFAULT_PAGE_SIZE = 40
 
         /** The popular endpoints return at most 40 rows per page. */

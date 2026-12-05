@@ -116,6 +116,19 @@ class RankingViewModel(
         load(_uiState.value.key)
     }
 
+    /**
+     * Re-fetches the current period, ignoring the session cache.
+     *
+     * The cache exists so stepping between periods does not re-hit the server, but a
+     * ranking changes over time - a list fetched an hour ago is not what the site shows
+     * now. Without this there was no way to see updated rankings at all short of
+     * restarting the app.
+     */
+    fun refresh() {
+        session.drop(_uiState.value.key.galleryKey)
+        load(_uiState.value.key)
+    }
+
     private fun load(key: RankingKey) {
         loadJob?.cancel()
 

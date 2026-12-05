@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -85,6 +86,7 @@ fun RankingRoute(
         onPrevious = viewModel::goPrevious,
         onNext = viewModel::goNext,
         onRetry = viewModel::retry,
+        onRefresh = viewModel::refresh,
         onPostClick = { posts, index ->
             onPostClick(posts, index, uiState.key.galleryKey)
         },
@@ -105,6 +107,8 @@ fun RankingScreen(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onRetry: () -> Unit,
+    /** Re-fetches the current period, ignoring the session cache. */
+    onRefresh: () -> Unit = onRetry,
     onPostClick: (List<Post>, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -142,46 +146,59 @@ fun RankingScreen(
         val showGrid = uiState.errorMessage == null && !uiState.isLoading &&
             !uiState.isEmpty && uiState.posts.isNotEmpty()
 
-        when {
-            uiState.errorMessage != null && uiState.posts.isEmpty() ->
-                ErrorRetry(message = uiState.errorMessage, onRetry = onRetry)
+        // Same measure-then-scroll layering as the gallery: PullToRefreshBox needs a child
+        // that fills it, and putting the lazy grid directly inside let the grid consume the
+        // drag before it could be recognised as a refresh.
+        PullToRefreshBox(
+            isRefreshing = uiState.isLoading && uiState.posts.isNotEmpty(),
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                when {
+                    uiState.errorMessage != null && uiState.posts.isEmpty() ->
+                        ErrorRetry(message = uiState.errorMessage, onRetry = onRetry)
 
-            uiState.isLoading -> LoadingBox()
+                    uiState.isLoading && uiState.posts.isEmpty() -> LoadingBox()
 
-            uiState.isEmpty -> EmptyView(message = "这个时间段还没有热门内容，试试前一天")
+                    uiState.isEmpty -> EmptyView(message = "这个时间段还没有热门内容，试试前一天")
 
-            showGrid -> LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Fixed(2),
-                state = gridState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag(TAG_GRID),
-                contentPadding = PaddingValues(Spacing.sm),
-                verticalItemSpacing = Spacing.sm,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-            ) {
-                itemsIndexed(
-                    items = uiState.posts,
-                    key = { _, post -> post.id },
-                ) { index, post ->
-                    Box {
-                        PostCard(
-                            post = post,
-                            quality = gridQuality,
-                            isFavorite = uiState.quickActions.isFavorite(post.id),
-                            downloadState = uiState.quickActions.downloadState(post.id),
-                            onToggleFavorite = { onToggleFavorite(post) },
-                            onDownload = { onDownload(post) },
-                            onClick = { onPostClick(uiState.posts, index) },
-                        )
-                        RankBadge(
-                            rank = index + 1,
-                            // Bottom-start: the top-right corner belongs to the quick
-                            // actions, and the score badge already sits bottom-right.
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(6.dp),
-                        )
+                    showGrid -> LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Fixed(2),
+                        state = gridState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag(TAG_GRID),
+                        contentPadding = PaddingValues(Spacing.sm),
+                        verticalItemSpacing = Spacing.sm,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        itemsIndexed(
+                            items = uiState.posts,
+                            key = { _, post -> post.id },
+                            contentType = { _, _ -> "ranked" },
+                        ) { index, post ->
+                            Box {
+                                PostCard(
+                                    post = post,
+                                    quality = gridQuality,
+                                    isFavorite = uiState.quickActions.isFavorite(post.id),
+                                    downloadState = uiState.quickActions.downloadState(post.id),
+                                    onToggleFavorite = { onToggleFavorite(post) },
+                                    onDownload = { onDownload(post) },
+                                    onClick = { onPostClick(uiState.posts, index) },
+                                )
+                                RankBadge(
+                                    rank = index + 1,
+                                    // Bottom-start: the top-right corner belongs to the
+                                    // quick actions, and the score badge already sits
+                                    // bottom-right.
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(6.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

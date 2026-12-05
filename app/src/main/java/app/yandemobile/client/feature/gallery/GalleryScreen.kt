@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -220,6 +221,9 @@ fun GalleryRoute(
                     filter = uiState.filter,
                     onRemoveTag = viewModel::removeTag,
                     onRemoveFilter = { viewModel.applyFilter(PostFilter.Default) },
+                    // Opens the same dialog the toolbar's search action does, so a tag can
+                    // be added to the current combination without leaving this gallery.
+                    onAddTag = { showAddTagDialog = true },
                 )
             }
 
@@ -252,13 +256,14 @@ private fun ActiveFilterBar(
     filter: PostFilter,
     onRemoveTag: (String) -> Unit,
     onRemoveFilter: () -> Unit,
+    onAddTag: () -> Unit,
 ) {
     Column {
         if (!query.isEmpty) {
             TagFilterBar(
                 query = query,
                 onRemoveTag = onRemoveTag,
-                onAddTag = {},
+                onAddTag = onAddTag,
             )
         }
         if (!filter.isDefault) {
@@ -335,88 +340,112 @@ fun GalleryScreen(
         onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
     ) {
-        when {
-            // Errors first: a failed initial load has isInitialLoading == false, and a
-            // retry can leave a spinner up while the message is known. Checking the error
-            // first guarantees the user never stares at an endless spinner.
-            uiState.errorMessage != null && uiState.posts.isEmpty() ->
-                ErrorRetry(message = uiState.errorMessage, onRetry = onRetry)
+        // The grid must fill the box, otherwise PullToRefreshBox has nothing to measure
+        // against and the drag never converts into a refresh. Previously the `when` below
+        // put content directly in the box, and the lazy container's own scroll consumed
+        // the gesture before the pull could be recognised.
+        Box(modifier = Modifier.fillMaxSize()) {
+            when {
+                // Errors first: a failed initial load has isInitialLoading == false, and a
+                // retry can leave a spinner up while the message is known. Checking the
+                // error first guarantees the user never stares at an endless spinner.
+                uiState.errorMessage != null && uiState.posts.isEmpty() ->
+                    ErrorRetry(message = uiState.errorMessage, onRetry = onRetry)
 
-            uiState.isInitialLoading -> LoadingBox()
+                uiState.isInitialLoading -> LoadingBox()
 
-            uiState.isEmpty -> EmptyView(
-                message = if (!uiState.filter.isDefault || !uiState.query.isEmpty) {
-                    "没有符合条件的内容，试试放宽筛选"
-                } else {
-                    "没有找到相关内容"
-                }
-            )
+                uiState.isEmpty -> EmptyView(
+                    message = if (!uiState.filter.isDefault || !uiState.query.isEmpty) {
+                        "没有符合条件的内容，试试放宽筛选"
+                    } else {
+                        "没有找到相关内容"
+                    }
+                )
 
-            uiState.posts.isEmpty() -> LoadingBox()
+                uiState.posts.isEmpty() -> LoadingBox()
 
-            gridStyle == GridStyle.STAGGERED -> LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Fixed(2),
-                state = staggeredState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(gap),
-                verticalItemSpacing = gap,
-                horizontalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                items(items = uiState.posts, key = { it.id }) { post ->
-                    PostCard(
-                        post = post,
-                        quality = gridQuality,
-                        isFavorite = uiState.quickActions.isFavorite(post.id),
-                        downloadState = uiState.quickActions.downloadState(post.id),
-                        onToggleFavorite = { onToggleFavorite(post) },
-                        onDownload = { onDownload(post) },
-                        onClick = {
-                            onPostClick(uiState.posts, uiState.posts.indexOf(post))
-                        },
-                    )
-                }
-                if (uiState.isLoadingMore || uiState.endReached) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        Footer(isLoading = uiState.isLoadingMore)
+                gridStyle == GridStyle.STAGGERED -> LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
+                    state = staggeredState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(gap),
+                    verticalItemSpacing = gap,
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    // contentType lets the lazy layout skip comparing items it has already
+                    // measured, which matters most when a page is appended mid-scroll.
+                    items(
+                        items = uiState.posts,
+                        key = { it.id },
+                        contentType = { PostCardContentType },
+                    ) { post ->
+                        PostCard(
+                            post = post,
+                            quality = gridQuality,
+                            isFavorite = uiState.quickActions.isFavorite(post.id),
+                            downloadState = uiState.quickActions.downloadState(post.id),
+                            onToggleFavorite = { onToggleFavorite(post) },
+                            onDownload = { onDownload(post) },
+                            // Resolved from the id at click time rather than captured
+                            // here: capturing the index would require a scan per
+                            // composition of every visible tile, and the click is rare
+                            // enough to afford one lookup.
+                            onClick = { onPostClick(uiState.posts, uiState.posts.indexOf(post)) },
+                        )
+                    }
+                    if (uiState.isLoadingMore || uiState.endReached) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            Footer(isLoading = uiState.isLoadingMore)
+                        }
                     }
                 }
-            }
 
-            else -> LazyVerticalGrid(
-                columns = if (gridStyle == GridStyle.THREE_COLUMNS) {
-                    GridCells.Fixed(3)
-                } else {
-                    GridCells.Fixed(2)
-                },
-                state = gridState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(gap),
-                verticalArrangement = Arrangement.spacedBy(gap),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                items(items = uiState.posts, key = { it.id }) { post ->
-                    PostCard(
-                        post = post,
-                        fixedAspectRatio = true,
-                        quality = gridQuality,
-                        isFavorite = uiState.quickActions.isFavorite(post.id),
-                        downloadState = uiState.quickActions.downloadState(post.id),
-                        onToggleFavorite = { onToggleFavorite(post) },
-                        onDownload = { onDownload(post) },
-                        onClick = {
-                            onPostClick(uiState.posts, uiState.posts.indexOf(post))
-                        },
-                    )
-                }
-                if (uiState.isLoadingMore || uiState.endReached) {
-                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                        Footer(isLoading = uiState.isLoadingMore)
+                else -> LazyVerticalGrid(
+                    columns = if (gridStyle == GridStyle.THREE_COLUMNS) {
+                        GridCells.Fixed(3)
+                    } else {
+                        GridCells.Fixed(2)
+                    },
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(gap),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    items(
+                        items = uiState.posts,
+                        key = { it.id },
+                        contentType = { PostCardContentType },
+                    ) { post ->
+                        PostCard(
+                            post = post,
+                            fixedAspectRatio = true,
+                            quality = gridQuality,
+                            isFavorite = uiState.quickActions.isFavorite(post.id),
+                            downloadState = uiState.quickActions.downloadState(post.id),
+                            onToggleFavorite = { onToggleFavorite(post) },
+                            onDownload = { onDownload(post) },
+                            onClick = { onPostClick(uiState.posts, uiState.posts.indexOf(post)) },
+                        )
+                    }
+                    if (uiState.isLoadingMore || uiState.endReached) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Footer(isLoading = uiState.isLoadingMore)
+                        }
                     }
                 }
             }
         }
     }
 }
+
+/**
+ * One content type for every tile.
+ *
+ * Uniform on purpose: the lazy layout only reuses a pooled slot when the content type
+ * matches, and the footer is the single exception it needs to keep separate.
+ */
+private const val PostCardContentType = "post"
 
 @Composable
 private fun Footer(isLoading: Boolean) {

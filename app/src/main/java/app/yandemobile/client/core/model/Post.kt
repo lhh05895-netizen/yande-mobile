@@ -19,6 +19,13 @@ data class Post(
     val fileExtension: String,
     val source: String?,
     val md5: String,
+    /**
+     * Who uploaded the post, not who drew it.
+     *
+     * The API calls this field `author`, which reads as the artist and is why the UI says
+     * "上传者" rather than "作者". Renaming the field would mean renaming a column in two
+     * Room tables and migrating both, so the clarification lives here and in the label.
+     */
     val author: String,
     val createdAt: Long,
     val hasChildren: Boolean,

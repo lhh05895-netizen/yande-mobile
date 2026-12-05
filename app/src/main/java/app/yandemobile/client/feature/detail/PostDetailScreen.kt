@@ -31,11 +31,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.yandemobile.client.R
+import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.model.TagQuery
@@ -72,6 +77,7 @@ import app.yandemobile.client.feature.detail.components.ZoomableImage
 import app.yandemobile.client.ui.components.ErrorRetry
 import app.yandemobile.client.ui.components.LoadingBox
 import app.yandemobile.client.ui.theme.Radius
+import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
 import java.util.Calendar
 
@@ -103,6 +109,7 @@ fun PostDetailRoute(
         onToggleQuality = viewModel::toggleQuality,
         onTagClick = { tag -> onTagClick(uiState.galleryQuery.plus(tag)) },
         onToggleFavorite = viewModel::toggleFavorite,
+        onFavoriteInto = viewModel::favoriteInto,
         onDownload = viewModel::downloadCurrent,
         onMessageShown = viewModel::consumeMessage,
         onShare = { post -> PostSharing.share(context, post) },
@@ -123,6 +130,7 @@ fun PostDetailScreen(
     onToggleQuality: () -> Unit,
     onTagClick: (String) -> Unit,
     onToggleFavorite: () -> Unit,
+    onFavoriteInto: (Long) -> Unit = {},
     onDownload: () -> Unit,
     onMessageShown: () -> Unit,
     onShare: (Post) -> Unit = {},
@@ -133,6 +141,9 @@ fun PostDetailScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // Folder picker, opened by long-pressing the heart. Null when closed.
+    var folderPickerOpen by remember { mutableStateOf(false) }
+
     // Opens on the bare image: the picture is the reason the screen exists, and the panel
     // covers its lower edge. A tap reveals the panel.
     var chromeVisible by remember(uiState.startIndex) { mutableStateOf(false) }
@@ -142,6 +153,18 @@ fun PostDetailScreen(
         val message = uiState.message ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         onMessageShown()
+    }
+
+    if (folderPickerOpen) {
+        FolderPickerDialog(
+            folders = uiState.folders,
+            currentFolderId = uiState.favoriteFolderId,
+            onPick = { folderId ->
+                onFavoriteInto(folderId)
+                folderPickerOpen = false
+            },
+            onDismiss = { folderPickerOpen = false },
+        )
     }
 
     Box(
@@ -180,6 +203,9 @@ fun PostDetailScreen(
                 onBack = onBack,
                 onToggleQuality = onToggleQuality,
                 onToggleFavorite = onToggleFavorite,
+                // Long press opens the folder picker. A plain tap keeps the old one-step
+                // behaviour, so saving without caring about folders stays a single tap.
+                onFavoriteLongPress = { if (uiState.folders.isNotEmpty()) folderPickerOpen = true },
                 onDownload = onDownload,
                 onShare = { uiState.currentPost?.let(onShare) },
             )
@@ -258,6 +284,8 @@ private fun DetailTopBar(
     onBack: () -> Unit,
     onToggleQuality: () -> Unit,
     onToggleFavorite: () -> Unit,
+    /** Long press on the heart; opens the folder picker. */
+    onFavoriteLongPress: () -> Unit,
     onDownload: () -> Unit,
     onShare: () -> Unit,
 ) {
@@ -287,14 +315,35 @@ private fun DetailTopBar(
                 }
             },
             actions = {
-                IconButton(onClick = onToggleFavorite, enabled = post != null) {
+                // Tap saves to the default bucket, hold chooses a folder. Two gestures on
+                // one control keeps the common case (just save it) free of extra taps
+                // while still making folders reachable from the place the user saves.
+                Box(
+                    modifier = Modifier.combinedClickable(
+                        enabled = post != null,
+                        onClick = onToggleFavorite,
+                        onLongClick = onFavoriteLongPress,
+                    ),
+                ) {
                     Icon(
                         imageVector = if (isFavorite) {
                             Icons.Filled.Favorite
                         } else {
                             Icons.Filled.FavoriteBorder
                         },
-                        contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                        contentDescription = if (isFavorite) {
+                            "取消收藏，长按选择收藏夹"
+                        } else {
+                            "收藏，长按选择收藏夹"
+                        },
+                        modifier = Modifier
+                            .padding(Spacing.md)
+                            .size(Sizes.icon),
+                        tint = if (post != null) {
+                            LocalContentColor.current
+                        } else {
+                            LocalContentColor.current.copy(alpha = 0.38f)
+                        },
                     )
                 }
 
@@ -379,24 +428,25 @@ private fun PostMetaPanel(
             MetaText(post.rating.name)
         }
 
-        // Secondary metadata. The author is long-pressable to copy its name but not
-        // tappable: yande.re's `author` field is the uploader, not a tag, and the API has no
-        // way to search by it (tag.json returns nothing for an author name). Making it look
-        // like a filter and then showing an empty gallery would be a dead control.
+        // Secondary metadata. The uploader is long-pressable to copy the name but not
+        // tappable: yande.re's `author` field is who uploaded the post, not who drew it,
+        // and the API has no way to search by it (tag.json returns nothing for a username).
+        // Making it look like a filter and then showing an empty gallery would be a dead
+        // control.
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.lg)) {
-            post.author.takeIf { it.isNotBlank() }?.let { author ->
+            post.author.takeIf { it.isNotBlank() }?.let { uploader ->
                 Text(
-                    text = "作者 $author",
+                    text = "上传者 $uploader",
                     color = Color.White,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
                         .clip(Radius.chipShape)
                         .combinedClickable(
                             onClick = { },
-                            onLongClick = { onTagLongPress(author) },
+                            onLongClick = { onTagLongPress(uploader) },
                         )
                         .padding(horizontal = 4.dp, vertical = 2.dp)
-                        .testTag(TAG_DETAIL_AUTHOR),
+                        .testTag(TAG_DETAIL_UPLOADER),
                 )
             }
             if (post.createdAt > 0) {
@@ -515,8 +565,62 @@ private const val MAX_VISIBLE_TAGS = 12
  */
 private val PANEL_MAX_HEIGHT = 380.dp
 
-/** Test tag for the author pill, so instrumentation can find it without matching text. */
-const val TAG_DETAIL_AUTHOR = "detail_author"
+/**
+ * Folder chooser shown on a long press of the heart.
+ *
+ * Lists real folders only. The built-in bucket is where a plain tap already saves, so
+ * offering it here would give the same outcome two different-looking paths.
+ */
+@Composable
+private fun FolderPickerDialog(
+    folders: List<FavoriteFolder>,
+    currentFolderId: Long,
+    onPick: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("保存到收藏夹") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                folders.forEach { folder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(folder.id) }
+                            .padding(vertical = Spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (folder.id == currentFolderId) {
+                                "✓ ${folder.name}"
+                            } else {
+                                folder.name
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (folder.id == currentFolderId) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** Test tag for the uploader pill, so instrumentation can find it without matching text. */
+const val TAG_DETAIL_UPLOADER = "detail_uploader"
 
 private fun ImageQuality.label(): String = when (this) {
     ImageQuality.PREVIEW -> "预览"

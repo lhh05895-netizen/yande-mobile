@@ -1,9 +1,8 @@
 package app.yandemobile.client.feature.favorite
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +17,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -28,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -45,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -222,7 +224,11 @@ fun FavoriteScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         Column(modifier = Modifier.padding(innerPadding)) {
-            if (!uiState.isEmpty) {
+            // The folder strip is shown whenever there is something to show in it. Gating
+            // it on "has any favourite" made a folder the user had just created invisible
+            // until they also saved a post into it, which read as the creation having
+            // failed.
+            if (!uiState.isLoading) {
                 FolderTabs(
                     folders = uiState.folders,
                     selectedId = uiState.selectedFolderId,
@@ -231,7 +237,9 @@ fun FavoriteScreen(
                     onDelete = { pendingDelete = it },
                 )
 
-                SearchField(query = uiState.query, onQueryChange = onQueryChange)
+                if (!uiState.isEmpty) {
+                    SearchField(query = uiState.query, onQueryChange = onQueryChange)
+                }
             }
 
             when {
@@ -284,10 +292,10 @@ fun FavoriteScreen(
 /**
  * Folder strip.
  *
- * Tapping selects. Long-pressing a custom folder opens a menu with rename and delete; the
- * default folder has no menu because neither action applies to it.
+ * Tapping selects. The selected custom folder grows a small chevron inside its own chip,
+ * which opens the rename/delete menu. The default folder has no menu because neither
+ * action applies to it.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderTabs(
     folders: List<FavoriteFolder>,
@@ -296,70 +304,78 @@ private fun FolderTabs(
     onRename: (FavoriteFolder) -> Unit,
     onDelete: (FavoriteFolder) -> Unit,
 ) {
+    // Which folder's menu is open. Hoisted out of the item so opening one closes any other
+    // and the state survives the row recycling items off screen.
+    var menuFor by remember { mutableStateOf<FavoriteFolder?>(null) }
+
     LazyRow(
         contentPadding = PaddingValues(horizontal = Spacing.md, vertical = Spacing.xs),
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
         modifier = Modifier.testTag(TAG_FOLDER_ROW),
     ) {
         items(items = folders, key = { it.id }) { folder ->
-            var menuOpen by remember { mutableStateOf(false) }
+            val isSelected = folder.id == selectedId
+            // The menu affordance only exists on the chip the user has already selected.
+            // That keeps the row at one control per folder - a trailing button on every
+            // chip cost about as much width as the folder name - while still giving the
+            // menu a visible handle instead of a hidden gesture.
+            val showMenuHandle = isSelected && !folder.isDefault
 
-            FilterChip(
-                selected = folder.id == selectedId,
-                onClick = { onSelect(folder.id) },
-                label = {
-                    Text(
-                        text = if (folder.count > 0) {
-                            "${folder.name} ${folder.count}"
-                        } else {
-                            folder.name
-                        },
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                modifier = Modifier
-                    .testTag("folder_${folder.id}")
-                    .then(
-                        if (folder.isDefault) {
-                            Modifier
-                        } else {
-                            // combinedClickable on the same node as the chip would fight
-                            // its own click handling, so the long press is attached to a
-                            // transparent wrapper below instead.
-                            Modifier
+            Box {
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelect(folder.id) },
+                    label = {
+                        Text(
+                            text = if (folder.count > 0) {
+                                "${folder.name} ${folder.count}"
+                            } else {
+                                folder.name
+                            },
+                        )
+                    },
+                    trailingIcon = if (showMenuHandle) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.ArrowDropDown,
+                                contentDescription = "管理「${folder.name}」",
+                                modifier = Modifier
+                                    .size(InputChipDefaults.IconSize)
+                                    .clickable { menuFor = folder }
+                                    .testTag("folder_menu_${folder.id}"),
+                            )
                         }
+                    } else {
+                        null
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     ),
-            )
+                    modifier = Modifier.testTag("folder_${folder.id}"),
+                )
 
-            if (menuOpen) {
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("重命名") },
-                        onClick = {
-                            menuOpen = false
-                            onRename(folder)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("删除") },
-                        onClick = {
-                            menuOpen = false
-                            onDelete(folder)
-                        },
-                    )
+                if (menuFor?.id == folder.id && !folder.isDefault) {
+                    DropdownMenu(
+                        expanded = true,
+                        onDismissRequest = { menuFor = null },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("重命名") },
+                            onClick = {
+                                menuFor = null
+                                onRename(folder)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除") },
+                            onClick = {
+                                menuFor = null
+                                onDelete(folder)
+                            },
+                        )
+                    }
                 }
-            }
-
-            // Long press is offered through a dedicated affordance rather than a hidden
-            // gesture: a chip that sometimes does something else on hold is undiscoverable.
-            if (!folder.isDefault) {
-                TextButton(onClick = { menuOpen = true }) { Text("⋯") }
             }
         }
     }

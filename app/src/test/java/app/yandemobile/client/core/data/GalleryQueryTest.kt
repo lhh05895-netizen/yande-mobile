@@ -81,6 +81,15 @@ class GalleryQueryTest {
     }
 
     @Test
+    fun `sensitive-only filter excludes safe`() {
+        // The exact inverse of the default gate. Written as a negation because the API has
+        // no union operator: `rating:q rating:e` would require both at once.
+        val expression = build(contentFilter = ContentFilter.QUESTIONABLE_AND_EXPLICIT)
+
+        assertEquals("-rating:safe", expression)
+    }
+
+    @Test
     fun `sheet filters come after the blacklist`() {
         val expression = build(
             tags = listOf("solo"),

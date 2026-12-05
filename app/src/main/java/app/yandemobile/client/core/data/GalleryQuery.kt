@@ -35,6 +35,9 @@ object GalleryQuery {
                 // expressed by excluding the one rating the user did not opt into.
                 ContentFilter.SAFE_AND_QUESTIONABLE -> add("-rating:explicit")
                 ContentFilter.ALL -> Unit
+                // The exact inverse of SAFE. Expressed as a negation for the same reason:
+                // `rating:q rating:e` would require a post to be both at once.
+                ContentFilter.QUESTIONABLE_AND_EXPLICIT -> add("-rating:safe")
             }
 
             query.expression?.let(::add)

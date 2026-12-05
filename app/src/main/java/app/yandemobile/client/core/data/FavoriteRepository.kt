@@ -2,6 +2,7 @@ package app.yandemobile.client.core.data
 
 import app.yandemobile.client.core.database.dao.FavoriteDao
 import app.yandemobile.client.core.database.dao.FavoriteFolderDao
+import app.yandemobile.client.core.database.dao.FolderCount
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.util.FavoriteMappers.toFavoriteEntity
@@ -74,8 +75,13 @@ class FavoriteRepository(
      */
     fun observeFolders(): Flow<List<FavoriteFolder>> =
         combine(folderDao.observeAll(), folderDao.observeCounts()) { folders, counts ->
-            val byFolder = counts.associate { it.folderId to it.count }
-            val total = counts.sumOf { it.count }
+            // Explicit types: combine's lambda parameters are both lists, and letting them
+            // be inferred is how the wrong one ends up read as the folder list.
+            val folderRows: List<FavoriteFolderEntity> = folders
+            val countRows: List<FolderCount> = counts
+
+            val byFolder = countRows.associate { it.folderId to it.count }
+            val total = countRows.sumOf { it.count }
 
             buildList {
                 add(
@@ -85,7 +91,7 @@ class FavoriteRepository(
                         count = total,
                     )
                 )
-                folders.forEach { folder ->
+                folderRows.forEach { folder ->
                     add(
                         FavoriteFolder(
                             id = folder.id,
