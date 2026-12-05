@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Monochrome layer for Android 13+ themed icons.
+
+  Identical geometry to the colour foreground on purpose: this mark is already a single
+  flat shape, so there is no alpha-based depth to lose when the launcher tints every
+  non-transparent pixel. Sharing the same path guarantees the two versions stay in sync.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M34,30 h10.5 l9.5,20.5 l9.5,-20.5 h10.5 l-14.5,31 v11.5 a5,5 0 0 1 -5,5 h-1 a5,5 0 0 1 -5,-5 v-11.5 z" />
+</vector>

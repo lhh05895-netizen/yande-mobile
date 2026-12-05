@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Paths exposed by the update FileProvider.
+
+  Only the cache root is exposed, and only so the package installer can read the APK this
+  app downloaded there. Nothing else in the app's storage is reachable through this
+  provider.
+-->
+<paths>
+    <cache-path
+        name="update"
+        path="." />
+</paths>

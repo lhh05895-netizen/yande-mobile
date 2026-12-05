@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Adaptive icon foreground: the lowercase "y" of yande.re.
+
+  The site's identity is its lowercase wordmark, so the icon is a single geometric
+  monogram rather than an illustration. A lowercase y is chosen deliberately: the site
+  always writes its name in lowercase, and the descender gives the glyph an asymmetric
+  silhouette that stays readable at 48dp, whereas a symmetric capital Y collapses into a
+  generic shape at small sizes.
+
+  Geometry:
+  * The whole mark lives in x 34..74, y 30..78, comfortably inside the 72x72 safe zone
+    that every launcher mask is guaranteed to show.
+  * One single path. Drawing the V and the tail as two overlapping shapes left a faint
+    seam where the alpha blended at the join, which showed up as a lighter line at 48dp.
+  * Stroke weight is 9 units on the arms and the tail alike, so the letter reads as one
+    consistent weight; rounded corners (4) keep it from looking like a bar chart once
+    downsampled.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,30 h10.5 l9.5,20.5 l9.5,-20.5 h10.5 l-14.5,31 v11.5 a5,5 0 0 1 -5,5 h-1 a5,5 0 0 1 -5,-5 v-11.5 z" />
+</vector>

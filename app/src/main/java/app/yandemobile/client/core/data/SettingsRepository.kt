@@ -1,0 +1,195 @@
+package app.yandemobile.client.core.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import app.yandemobile.client.core.model.ImageQuality
+import app.yandemobile.client.core.model.Rating
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+/** How the app picks its colour scheme. */
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK,
+    /** Dark with a pure-black background, for OLED panels. */
+    AMOLED,
+    ;
+
+    val isDark: Boolean get() = this != LIGHT
+
+    companion object {
+        fun fromStorage(raw: String?): ThemeMode =
+            entries.firstOrNull { it.name == raw } ?: SYSTEM
+    }
+}
+
+/** Which ratings the client is allowed to request. */
+enum class ContentFilter {
+    SAFE,
+    SAFE_AND_QUESTIONABLE,
+    ALL,
+    ;
+
+    /**
+     * Whether a post with [rating] may be shown under this filter.
+     *
+     * Needed because the popular endpoints ignore every query parameter, so the gate has to
+     * be applied to the response instead of the request. Unknown ratings are rejected: a
+     * post whose rating could not be parsed is not safe to show under a restricted filter.
+     */
+    fun permits(rating: Rating): Boolean = when (this) {
+        SAFE -> rating == Rating.SAFE
+        SAFE_AND_QUESTIONABLE -> rating != Rating.EXPLICIT
+        ALL -> true
+    }
+
+    companion object {
+        fun fromStorage(raw: String?): ContentFilter =
+            entries.firstOrNull { it.name == raw } ?: SAFE
+    }
+}
+
+/** Layout of the discovery grid. */
+enum class GridStyle {
+    TWO_COLUMNS,
+    THREE_COLUMNS,
+    STAGGERED,
+    ;
+
+    companion object {
+        fun fromStorage(raw: String?): GridStyle =
+            entries.firstOrNull { it.name == raw } ?: STAGGERED
+    }
+}
+
+/**
+ * User preferences that must survive restarts.
+ *
+ * DataStore rather than SharedPreferences: several of these are read during the very first
+ * composition (theme, grid layout), and DataStore keeps that read off the main thread while
+ * still returning a cached value immediately after the first emission.
+ */
+class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+
+    val themeMode: Flow<ThemeMode> = dataStore.data
+        .map { ThemeMode.fromStorage(it[KEY_THEME_MODE]) }
+
+    val dynamicColor: Flow<Boolean> = dataStore.data
+        .map { it[KEY_DYNAMIC_COLOR] ?: false }
+
+    val gridStyle: Flow<GridStyle> = dataStore.data
+        .map { GridStyle.fromStorage(it[KEY_GRID_STYLE]) }
+
+    /** Gap between grid cells, in dp. */
+    val gridSpacing: Flow<Int> = dataStore.data
+        .map { it[KEY_GRID_SPACING] ?: DEFAULT_GRID_SPACING }
+
+    /**
+     * Quality used by the detail pager; persisted so the choice sticks between sessions.
+     *
+     * This is the *fallback* the pager opens with. The toolbar toggle changes it for the
+     * current session only, so a one-off peek at a full-size image does not silently raise
+     * the data cost of every later visit.
+     */
+    val imageQuality: Flow<ImageQuality> = dataStore.data
+        .map { prefs ->
+            val raw = prefs[KEY_IMAGE_QUALITY]
+            ImageQuality.entries.firstOrNull { it.name == raw } ?: ImageQuality.SAMPLE
+        }
+
+    /**
+     * Quality used by the browsing grid.
+     *
+     * Separate from [imageQuality] on purpose: the grid loads dozens of images per scroll
+     * while the pager loads one, so they deserve independent trade-offs. `SAMPLE` is the
+     * default because `PREVIEW` is only 150px wide and looks soft in a ~500px cell.
+     */
+    val gridQuality: Flow<ImageQuality> = dataStore.data
+        .map { prefs ->
+            val raw = prefs[KEY_GRID_QUALITY]
+            ImageQuality.entries.firstOrNull { it.name == raw } ?: ImageQuality.SAMPLE
+        }
+
+    /**
+     * Which ratings may be requested.
+     *
+     * Defaults to safe-only. The two broader modes are opt-in because they change what the
+     * app shows, and the UI asks for confirmation before enabling them.
+     */
+    val contentFilter: Flow<ContentFilter> = dataStore.data
+        .map { ContentFilter.fromStorage(it[KEY_CONTENT_FILTER]) }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[KEY_THEME_MODE] = mode.name }
+    }
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        dataStore.edit { it[KEY_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setGridStyle(style: GridStyle) {
+        dataStore.edit { it[KEY_GRID_STYLE] = style.name }
+    }
+
+    suspend fun setGridSpacing(dp: Int) {
+        dataStore.edit { it[KEY_GRID_SPACING] = dp.coerceIn(MIN_GRID_SPACING, MAX_GRID_SPACING) }
+    }
+
+    suspend fun setImageQuality(quality: ImageQuality) {
+        dataStore.edit { it[KEY_IMAGE_QUALITY] = quality.name }
+    }
+
+    suspend fun setGridQuality(quality: ImageQuality) {
+        dataStore.edit { it[KEY_GRID_QUALITY] = quality.name }
+    }
+
+    suspend fun setContentFilter(filter: ContentFilter) {
+        dataStore.edit { it[KEY_CONTENT_FILTER] = filter.name }
+    }
+
+    companion object {
+        /**
+         * Must match the name passed to [preferencesDataStore]. Creating two DataStore
+         * instances over the same file throws at runtime, so the name lives here and the
+         * delegate below reads it.
+         */
+        const val PREFERENCES_NAME = "settings"
+
+        const val DEFAULT_GRID_SPACING = 8
+        const val MIN_GRID_SPACING = 2
+        const val MAX_GRID_SPACING = 16
+
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        private val KEY_IMAGE_QUALITY = stringPreferencesKey("image_quality")
+        private val KEY_GRID_QUALITY = stringPreferencesKey("grid_quality")
+        private val KEY_CONTENT_FILTER = stringPreferencesKey("content_filter")
+        private val KEY_GRID_STYLE = stringPreferencesKey("grid_style")
+        private val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
+
+        /** Uses the singleton DataStore, so calling this twice is safe. */
+        fun create(context: Context): SettingsRepository =
+            SettingsRepository(context.applicationContext.settingsDataStore)
+
+        /**
+         * The shared preferences file, for other repositories that keep their data here.
+         *
+         * Exposed instead of each repository creating its own DataStore: two DataStore
+         * instances over the same file throw at runtime.
+         */
+        fun dataStoreOf(context: Context): DataStore<Preferences> =
+            context.applicationContext.settingsDataStore
+    }
+}
+
+/** DataStore instance is a process-wide singleton, so it must not be created twice. */
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = SettingsRepository.PREFERENCES_NAME,
+)

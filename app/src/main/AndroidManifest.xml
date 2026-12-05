@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!--
+      Only needed on API 24-28, where saving to the public Pictures folder is not covered
+      by scoped storage. The downloader checks the API level at runtime; maxSdkVersion
+      keeps the permission off newer devices so it never shows up in the Play listing.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!--
+      Required to hand a downloaded APK to the system package installer. Android shows an
+      "install unknown apps" confirmation the first time; the in-app update flow opens that
+      settings screen explicitly rather than failing silently.
+    -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!--
+      Backup is off on purpose.
+
+      Everything this app stores is personal: favourites, download history and the tags
+      the user chose to block. Keeping it on the device matches how the app is described,
+      and it removes the one failure mode a backup can cause here - restoring a database
+      written by an older schema, which Room refuses to open.
+
+      The in-app snapshot (see DatabaseBackup) is the supported way to carry data to a new
+      install.
+    -->
+    <application
+        android:name=".YandeApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.YandeMobile"
+        android:usesCleartextTraffic="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.YandeMobile"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Exposes exactly one file to the package installer: the APK written to cacheDir by
+          UpdateManager. The authority is derived from the package name so it cannot collide
+          with another app's provider.
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.update.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+
+</manifest>

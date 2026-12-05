@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+      Window theme, used only before Compose takes over. Keeping it a plain platform
+      NoActionBar (rather than a Material Components theme) avoids pulling in the View
+      system's Material library for a screen that never uses it.
+
+      The dark-mode counterpart lives in values-night and is what prevents the white flash
+      on cold start.
+    -->
+    <style name="Theme.YandeMobile" parent="android:Theme.Material.Light.NoActionBar" />
+
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+      Dark-mode counterpart of Theme.YandeMobile. Without this, the window background
+      stays light while Compose already renders a dark theme, which shows up as a white
+      flash during cold start.
+    -->
+    <style name="Theme.YandeMobile" parent="android:Theme.Material.NoActionBar" />
+
+</resources>
