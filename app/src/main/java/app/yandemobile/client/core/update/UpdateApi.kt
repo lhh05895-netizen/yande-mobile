@@ -4,53 +4,80 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import retrofit2.http.GET
 
-/** The slice of the GitHub Releases API this app needs. */
+/**
+ * The release feed, served as a plain static JSON file.
+ *
+ * Deliberately *not* the GitHub REST API. Anonymous calls to `api.github.com` are capped at
+ * 60 requests per hour **per IP address**, and a phone on a carrier network shares that
+ * budget with every other app behind the same NAT, so the updater routinely answered 403
+ * and told the user to "try again in 23 minutes". A static file has no quota at all, needs
+ * no token (which would have shipped inside the APK and been extracted anyway), and cannot
+ * rate-limit a user no matter how often they tap check.
+ *
+ * The file lives on GitHub Pages and is published by [UpdateFeedSample] below.
+ */
 @Serializable
-data class GithubRelease(
-    @SerialName("tag_name") val tagName: String = "",
-    @SerialName("name") val name: String = "",
-    @SerialName("body") val body: String = "",
-    @SerialName("html_url") val htmlUrl: String = "",
-    @SerialName("prerelease") val prerelease: Boolean = false,
-    @SerialName("draft") val draft: Boolean = false,
-    val assets: List<GithubAsset> = emptyList(),
-)
+data class ReleaseFeed(
+    /** Newest published version, e.g. `"1.0.2"`. A leading `v` is tolerated. */
+    val version: String = "",
 
-@Serializable
-data class GithubAsset(
-    @SerialName("name") val name: String = "",
-    @SerialName("browser_download_url") val downloadUrl: String = "",
-    val size: Long = 0,
+    /** Release notes, shown in the update sheet. Falls back to [version] when blank. */
+    val notes: String = "",
+
+    /** Direct link to the universal APK. Required. */
+    @SerialName("apkUrl") val apkUrl: String = "",
+
+    /** APK size in bytes, used for the download progress bar. `0` when unknown. */
+    @SerialName("apkSize") val apkSize: Long = 0,
 )
 
 interface UpdateApi {
 
     /**
-     * Recent releases for the project.
+     * Reads the static feed.
      *
-     * A list rather than `releases/latest` because that endpoint excludes prereleases and
-     * 404s on repositories that have only ever published them. Drafts and prereleases are
-     * filtered in code.
+     * Single-object `GET` rather than a list: the file describes exactly one current
+     * release, so there is no draft/prerelease filtering or "pick the newest" step left to
+     * get wrong. Rolling back is republishing an older version into the same file.
      */
     @GET(ENDPOINT)
-    suspend fun getReleases(): List<GithubRelease>
+    suspend fun getFeed(): ReleaseFeed
 
     companion object {
         /**
-         * Where release metadata is read from.
+         * Where the feed lives.
          *
-         * The repository must stay public: the updater calls the anonymous GitHub API with
-         * no token, and a private repository answers 404 to that request, which the user
-         * sees as "未找到发布源".
+         * GitHub Pages serves this from the `gh-pages` branch of the same repository. It is
+         * a CDN-backed static file, so it costs nothing per request and cannot be rate
+         * limited. Publishing a release means overwriting `update.json` and uploading the
+         * APK next to it.
          */
         const val OWNER = "lhh05895-netizen"
         const val REPO = "yande-mobile"
-        const val ENDPOINT = "repos/$OWNER/$REPO/releases"
+        const val FEED_URL = "https://$OWNER.github.io/$REPO/update.json"
 
-        /** Asset name filter, so a stray `.zip` in a release is not offered as an update. */
+        /** Relative to [YandeNetworkModule.UPDATE_BASE_URL] leading slash. */
+        const val ENDPOINT = "update.json"
+
+        /** Asset name filter, so a stray `.zip` is not offered as an update. */
         const val APK_SUFFIX = ".apk"
-
-        /** Releases are public metadata, so no session is involved. */
-        const val GITHUB_ACCEPT = "application/vnd.github+json"
     }
+}
+
+/**
+ * Copy-paste starting point for `update.json`.
+ *
+ * Kept in the source tree because the feed is hand-published: when a release ships, this
+ * object is what gets edited and uploaded, and having it here means the exact field names
+ * are never guessed from memory. Not referenced at runtime.
+ */
+internal object UpdateFeedSample {
+    const val JSON = """
+{
+  "version": "1.0.2",
+  "notes": "本次更新优化了一些内容。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.0.2/yande-mobile-1.0.2.apk",
+  "apkSize": 3284955
+}
+"""
 }

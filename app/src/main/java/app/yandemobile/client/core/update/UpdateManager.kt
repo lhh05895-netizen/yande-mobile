@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import retrofit2.HttpException
@@ -89,36 +90,27 @@ class UpdateManager(
 
     suspend fun check(): UpdateCheck = withContext(ioDispatcher) {
         runCatching {
-            val releases = api.getReleases()
+            val feed = api.getFeed()
             val current = Version.parse(BuildConfig.VERSION_NAME)
                 ?: return@runCatching UpdateCheck.Failure("无法读取当前版本")
 
-            // Newest non-draft, non-prerelease release with an APK attached.
-            val candidate = releases
-                .asSequence()
-                .filterNot { it.draft || it.prerelease }
-                .mapNotNull { release ->
-                    val version = Version.parse(release.tagName) ?: return@mapNotNull null
-                    val asset = release.assets.firstOrNull {
-                        it.name.endsWith(UpdateApi.APK_SUFFIX, ignoreCase = true)
-                    } ?: return@mapNotNull null
-                    Triple(release, version, asset)
-                }
-                .maxByOrNull { it.second }
+            val published = feed.apkUrl.takeIf { it.isNotBlank() }?.let {
+                Version.parse(feed.version)
+            } ?: return@runCatching UpdateCheck.UpToDate
 
-                ?: return@runCatching UpdateCheck.UpToDate
-
-            if (candidate.second <= current) {
+            // The feed is ordered by the publisher, not computed here, so a stale or
+            // half-edited file can only ever yield "up to date" - never an install of an
+            // older build.
+            if (published <= current) {
                 return@runCatching UpdateCheck.UpToDate
             }
 
             UpdateCheck.Available(
                 AvailableRelease(
-                    version = candidate.second.toString(),
-                    notes = candidate.first.body.takeIf { it.isNotBlank() }
-                        ?: candidate.first.name,
-                    downloadUrl = candidate.third.downloadUrl,
-                    sizeBytes = candidate.third.size,
+                    version = published.toString(),
+                    notes = feed.notes.takeIf { it.isNotBlank() } ?: "新版本 ${feed.version}",
+                    downloadUrl = feed.apkUrl,
+                    sizeBytes = feed.apkSize,
                 )
             )
         }.getOrElse { error ->
@@ -130,38 +122,21 @@ class UpdateManager(
      * Turns an updater failure into text a user can act on.
      *
      * Shares [ApiErrors] with the rest of the app so a dropped connection reads the same
-     * here as it does in the gallery, then adds the three cases only this screen can hit:
-     * a 404 means the release feed is misconfigured, and a 403 from GitHub is almost always
-     * rate limiting rather than a permissions problem.
+     * here as it does in the gallery, then adds the one case only this screen can hit: a
+     * 404 or 403 means the static feed is missing or unpublished, which is a publishing
+     * mistake rather than anything the user did.
+     *
+     * The GitHub-specific rate-limit explanation this function used to carry is gone: a
+     * static JSON file has no quota, so "检查过于频繁" could never have been true here.
      */
     private fun describe(error: Throwable): String = when {
-        error is HttpException && error.code() == 404 ->
-            "未找到发布源，请先配置更新仓库"
+        error is HttpException && (error.code() == 404 || error.code() == 403) ->
+            "未找到更新源，请稍后再试"
 
-        error is HttpException && error.code() == 403 ->
-            rateLimitMessage(error)
+        error is SerializationException ->
+            "更新源格式错误，请稍后再试"
 
         else -> ApiErrors.toUserMessage(error)
-    }
-
-    /**
-     * Explains a 403 using the reset time GitHub sends with it.
-     *
-     * The anonymous release feed allows 60 requests per hour per IP, shared by every app
-     * behind that address, so a shared network can exhaust it during normal use. Naming
-     * the wait makes the failure actionable instead of mysterious.
-     */
-    private fun rateLimitMessage(error: HttpException): String {
-        val resetAt = error.response()?.headers()?.get("X-RateLimit-Reset")?.toLongOrNull()
-        val minutes = resetAt
-            ?.let { (it - System.currentTimeMillis() / 1000).coerceAtLeast(0) / 60 }
-            ?.toInt()
-
-        return if (minutes != null && minutes > 0) {
-            "检查过于频繁，请 $minutes 分钟后再试"
-        } else {
-            "检查过于频繁，请稍后再试"
-        }
     }
 
     /**

@@ -45,10 +45,15 @@ object YandeNetworkModule {
      */
     const val HTML_ACCEPT = "text/html,application/xhtml+xml"
 
-    /** GitHub's REST root, which the updater appends `repos/...` to. */
-    const val UPDATE_BASE_URL = "https://api.github.com/"
+    /**
+     * Root of the static release feed, which the updater appends `update.json` to.
+     *
+     * GitHub Pages, not `api.github.com`: static hosting has no per-IP quota, so the
+     * updater no longer 403s on shared carrier networks. See [UpdateApi.FEED_URL].
+     */
+    const val UPDATE_BASE_URL = "https://lhh05895-netizen.github.io/yande-mobile/"
 
-    /** The updater talks to GitHub, not yande.re, so it identifies itself separately. */
+    /** The updater talks to GitHub's CDN, not yande.re, so it identifies itself separately. */
     private const val UPDATE_USER_AGENT = "YandeApp-Updater/1.0"
 
     val json: Json = Json {
@@ -119,6 +124,12 @@ object YandeNetworkModule {
      */
     fun createUpdateService(
         baseUrl: String = UPDATE_BASE_URL,
+        /**
+         * Only needed by a local mock server; the real feed is a static file that needs no
+         * auth. When blank - which is every release build - no [UpdateApi] request is
+         * authenticated.
+         */
+        feedAuthToken: String = "",
     ): UpdateApi {
         val client = OkHttpClient.Builder()
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -126,8 +137,13 @@ object YandeNetworkModule {
             .callTimeout(45, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
-                    .header("Accept", UpdateApi.GITHUB_ACCEPT)
+                    .header("Accept", JSON_ACCEPT)
                     .header("User-Agent", UPDATE_USER_AGENT)
+                    .apply {
+                        if (feedAuthToken.isNotBlank()) {
+                            header("Authorization", "Bearer $feedAuthToken")
+                        }
+                    }
                     .build()
                 chain.proceed(request)
             }
