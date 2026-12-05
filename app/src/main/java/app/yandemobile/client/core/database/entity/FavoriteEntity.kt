@@ -1,6 +1,7 @@
 package app.yandemobile.client.core.database.entity
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
@@ -9,8 +10,19 @@ import androidx.room.PrimaryKey
  * The image URLs and dimensions are denormalised on purpose: favourites must be viewable
  * offline and after the post disappears from the server feed, so the row stores everything
  * needed to render a thumbnail rather than just the id.
+ *
+ * There is no cap on this table, so the two read paths that touch every row are indexed:
+ * the grid's `ORDER BY savedAt DESC` and the folder tabs' `GROUP BY folderId`. Without the
+ * first, SQLite sorts the whole table on each emission; without the second, every folder
+ * count is a full scan. Index size is a few tens of bytes per row, far cheaper than either.
  */
-@Entity(tableName = "favorites")
+@Entity(
+    tableName = "favorites",
+    indices = [
+        Index(value = ["savedAt"]),
+        Index(value = ["folderId"]),
+    ],
+)
 data class FavoriteEntity(
     @PrimaryKey val postId: Long,
     val previewUrl: String,

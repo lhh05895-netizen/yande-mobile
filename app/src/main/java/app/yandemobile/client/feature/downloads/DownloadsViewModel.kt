@@ -33,19 +33,31 @@ data class DownloadsUiState(
     /** One-shot message for the snackbar. */
     val message: String? = null,
 ) {
-    private val activeStatuses = setOf(DownloadStatus.PENDING, DownloadStatus.RUNNING)
+    /**
+     * The table split by tab, computed once per state rather than per read.
+     *
+     * The downloads table has no cap, and `active`, `done` and `failed` are each read two
+     * or three times per composition (tab counts, the current tab's list, the toolbar).
+     * Deriving them in the constructor makes that one partition pass instead of five full
+     * scans of every row on each recomposition.
+     */
+    private val byTab: Map<DownloadTab, List<DownloadEntity>> =
+        items.groupBy { row ->
+            when (row.downloadStatus) {
+                DownloadStatus.PENDING, DownloadStatus.RUNNING -> DownloadTab.ACTIVE
+                DownloadStatus.DONE -> DownloadTab.DONE
+                DownloadStatus.FAILED, DownloadStatus.CANCELLED -> DownloadTab.FAILED
+            }
+        }
 
     val active: List<DownloadEntity>
-        get() = items.filter { it.downloadStatus in activeStatuses }
+        get() = byTab[DownloadTab.ACTIVE].orEmpty()
 
     val done: List<DownloadEntity>
-        get() = items.filter { it.downloadStatus == DownloadStatus.DONE }
+        get() = byTab[DownloadTab.DONE].orEmpty()
 
     val failed: List<DownloadEntity>
-        get() = items.filter {
-            it.downloadStatus == DownloadStatus.FAILED ||
-                it.downloadStatus == DownloadStatus.CANCELLED
-        }
+        get() = byTab[DownloadTab.FAILED].orEmpty()
 
     /** Rows for the selected tab. */
     val visible: List<DownloadEntity>

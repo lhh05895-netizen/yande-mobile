@@ -257,31 +257,42 @@ fun FavoriteScreen(
                     message = "这个收藏夹还是空的。\n长按图片可以把它移动到这里。",
                 )
 
-                else -> LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(2),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag(TAG_FAVORITE_GRID),
-                    contentPadding = PaddingValues(Spacing.sm),
-                    verticalItemSpacing = Spacing.sm,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    items(items = uiState.posts, key = { it.id }) { post ->
-                        val index = uiState.posts.indexOf(post)
-                        PostCard(
-                            post = post,
-                            quality = gridQuality,
-                            // No heart here: every tile on this screen is already a
-                            // favourite, so the control would only ever un-favourite.
-                            isFavorite = null,
-                            downloadState = uiState.quickActions.downloadState(post.id),
-                            onDownload = { onDownload(post) },
-                            onClick = { onPostClick(uiState.posts, index) },
-                            // Long press moves the post between folders. Removal is not
-                            // offered here: the detail screen's heart already does it, and
-                            // two ways to delete invites accidents.
-                            onLongClick = { pendingMove = post },
-                        )
+                else -> {
+                    // Position by id rather than by scanning the list inside the item block:
+                    // `indexOf` is a linear search, so the old version was quadratic in the
+                    // number of favourites and re-ran it on every scroll frame. Favourites
+                    // have no cap, so that is the one path that got worse as the collection
+                    // grew. The map is built once per list instead.
+                    val indexById = remember(uiState.posts) {
+                        uiState.posts.withIndex().associate { (index, post) -> post.id to index }
+                    }
+
+                    LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Fixed(2),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag(TAG_FAVORITE_GRID),
+                        contentPadding = PaddingValues(Spacing.sm),
+                        verticalItemSpacing = Spacing.sm,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        items(items = uiState.posts, key = { it.id }) { post ->
+                            val index = indexById[post.id] ?: 0
+                            PostCard(
+                                post = post,
+                                quality = gridQuality,
+                                // No heart here: every tile on this screen is already a
+                                // favourite, so the control would only ever un-favourite.
+                                isFavorite = null,
+                                downloadState = uiState.quickActions.downloadState(post.id),
+                                onDownload = { onDownload(post) },
+                                onClick = { onPostClick(uiState.posts, index) },
+                                // Long press moves the post between folders. Removal is not
+                                // offered here: the detail screen's heart already does it,
+                                // and two ways to delete invites accidents.
+                                onLongClick = { pendingMove = post },
+                            )
+                        }
                     }
                 }
             }

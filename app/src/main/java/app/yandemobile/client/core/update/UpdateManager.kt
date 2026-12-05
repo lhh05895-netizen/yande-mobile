@@ -9,8 +9,10 @@ import androidx.core.content.FileProvider
 import app.yandemobile.client.BuildConfig
 import app.yandemobile.client.core.database.DatabaseBackup
 import app.yandemobile.client.core.network.ApiErrors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +58,7 @@ sealed interface UpdateDownload {
  * * [canRequestInstall] tells the UI whether to open the system settings screen instead of
  *   attempting an install that would silently do nothing.
  * * [install] returns a result so the caller can explain a refusal.
+ * * [cancelDownload] aborts a transfer, so a dismissed sheet leaves nothing running.
  *
  * The APK is written to app-private `cacheDir`, which keeps it out of reach of any other
  * app; `FileProvider` grants the installer read access to exactly that one URI.
@@ -69,6 +72,17 @@ class UpdateManager(
 
     private val _download = MutableStateFlow<UpdateDownload>(UpdateDownload.Idle)
     val download: StateFlow<UpdateDownload> = _download.asStateFlow()
+
+    /**
+     * Holds the in-flight download, so [cancelDownload] can interrupt a transfer whose bytes
+     * have already been written to `cacheDir`.
+     *
+     * Only the download itself is tracked: it is pure I/O that can be restarted from zero at
+     * any moment, so dropping it mid-flight cannot strand the user. [install] is deliberately
+     * not cancellable - its intent is handed to the system package installer, which would be
+     * left mid-transition.
+     */
+    private var downloadJob: Job? = null
 
     /** True when the user has already allowed this app to install packages. */
     fun canRequestInstall(): Boolean =
@@ -94,9 +108,15 @@ class UpdateManager(
             val current = Version.parse(BuildConfig.VERSION_NAME)
                 ?: return@runCatching UpdateCheck.Failure("无法读取当前版本")
 
-            val published = feed.apkUrl.takeIf { it.isNotBlank() }?.let {
-                Version.parse(feed.version)
-            } ?: return@runCatching UpdateCheck.UpToDate
+            // `Version.parse` answers null for anything that does not start with a digit, so
+            // a blank or half-edited `version` field lands here rather than throwing.
+            val published = Version.parse(feed.version)
+                ?: return@runCatching UpdateCheck.Failure("更新源缺少有效的版本号")
+
+            // Actionable rather than "up to date": a published release with no link is a
+            // feed mistake, and silently claiming the app is current would hide it.
+            val downloadUrl = feed.apkUrl.takeIf { it.startsWith("https://") }
+                ?: return@runCatching UpdateCheck.Failure("更新源缺少有效的安装包地址")
 
             // The feed is ordered by the publisher, not computed here, so a stale or
             // half-edited file can only ever yield "up to date" - never an install of an
@@ -109,8 +129,10 @@ class UpdateManager(
                 AvailableRelease(
                     version = published.toString(),
                     notes = feed.notes.takeIf { it.isNotBlank() } ?: "新版本 ${feed.version}",
-                    downloadUrl = feed.apkUrl,
-                    sizeBytes = feed.apkSize,
+                    downloadUrl = downloadUrl,
+                    // Only ever used to size the progress bar, so an omitted or nonsensical
+                    // value is normalised to 0 ("大小未知") instead of reaching the UI.
+                    sizeBytes = feed.apkSize.takeIf { it > 0L } ?: 0L,
                 )
             )
         }.getOrElse { error ->
@@ -128,8 +150,18 @@ class UpdateManager(
      *
      * The GitHub-specific rate-limit explanation this function used to carry is gone: a
      * static JSON file has no quota, so "检查过于频繁" could never have been true here.
+     *
+     * The `SerializationException` branch is reachable because Retrofit hands converter
+     * failures straight back to a suspending call: `OkHttpCall.parseResponse` lets the
+     * converter's `RuntimeException` escape, and the `await()` adapter resumes the coroutine
+     * with it rather than wrapping it. A malformed feed (empty file, HTML error page served
+     * as `200`, truncated JSON) therefore arrives here as a `SerializationException` and is
+     * reported as a publishing problem, never as a crash.
      */
     private fun describe(error: Throwable): String = when {
+        // Nested because the first clause used to return a generic "访问被拒绝" for the very
+        // common 403/404 pair; HTTP exceptions still fall through to [ApiErrors] when the
+        // code is something else.
         error is HttpException && (error.code() == 404 || error.code() == 403) ->
             "未找到更新源，请稍后再试"
 
@@ -144,15 +176,27 @@ class UpdateManager(
      *
      * Progress is reported at whole-percent steps. The existing APK is deleted first so a
      * half-finished download from a previous attempt can never be installed.
+     *
+     * Runs on its own [Job] so [cancelDownload] can interrupt it. Both the success path and
+     * the failure path delete the partial file, and cancellation is rethrown rather than
+     * reported as a failure: a cancelled download is a deliberate action, not an error, and
+     * swallowing it would leave the caller's busy state owned by a dead coroutine.
      */
     suspend fun downloadApk(release: AvailableRelease): UpdateDownload =
         withContext(ioDispatcher) {
+            // `.apply` so the assignment happens inside this coroutine: with `=` the whole
+            // chain including this block is a suspending argument, and the job would not be
+            // visible to cancelDownload until it had already finished.
+            coroutineContext[Job]?.apply { downloadJob = this }
             _download.value = UpdateDownload.Running(0)
 
-            runCatching {
-                val target = apkFile()
-                if (target.exists()) target.delete()
-
+            // Size advertised by the server, or 0 when it sent a chunked response. Hoisted
+            // out of the response scope so the write can be verified after the stream closes.
+            var total = 0L
+            var written = false
+            try {
+                // Fails fast here, not on the caller, when the feed points somewhere OkHttp
+                // refuses to parse.
                 val request = Request.Builder()
                     .url(release.downloadUrl)
                     .header("User-Agent", RELEASE_USER_AGENT)
@@ -160,13 +204,18 @@ class UpdateManager(
                     .header("Accept", "application/octet-stream")
                     .build()
 
+                val target = apkFile()
+                if (target.exists()) target.delete()
+
                 okHttpClient().newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         error("下载失败（HTTP ${response.code}）")
                     }
 
                     val body = response.body
-                    val total = body.contentLength()
+                    // -1 when the server sends a chunked response; clamped so the progress
+                    // maths below never divides by a negative total.
+                    total = body.contentLength().coerceAtLeast(0L)
                     var read = 0L
                     var lastPercent = -1
 
@@ -180,8 +229,10 @@ class UpdateManager(
                                 read += count
 
                                 if (total > 0) {
-                                    val percent =
-                                        ((read * 100) / total).toInt().coerceIn(0, 100)
+                                    // Long maths, so a file over 2 GB cannot overflow the
+                                    // Int multiplication the server size implies.
+                                    val percent = ((read * 100L) / total).toInt()
+                                        .coerceIn(0, 100)
                                     if (percent != lastPercent) {
                                         lastPercent = percent
                                         _download.value = UpdateDownload.Running(percent)
@@ -192,16 +243,44 @@ class UpdateManager(
                     }
                 }
 
-                _download.value = UpdateDownload.Ready(apkFile())
+                written = true
+
+                // Re-read rather than trust the write: a `use` block that closed cleanly can
+                // still be followed by a query that shows a truncated file.
+                val file = apkFile()
+                require(file.isFile && file.length() > 0L) { "下载内容为空" }
+                if (total > 0) {
+                    require(file.length() == total) { "下载未完成" }
+                }
+
+                _download.value = UpdateDownload.Ready(file)
                 _download.value
-            }.getOrElse { error ->
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 val failure = UpdateDownload.Failed(error.message ?: "下载出错")
                 _download.value = failure
                 failure
+            } finally {
+                // A partial file would otherwise be `cacheDir/update.apk` on the next run and
+                // could reach the package installer as a corrupt APK.
+                if (!written) runCatching { apkFile().delete() }
+                downloadJob = null
             }
         }
 
     fun resetDownload() {
+        _download.value = UpdateDownload.Idle
+    }
+
+    /**
+     * Aborts a download in progress, e.g. when the sheet is dismissed mid-transfer.
+     *
+     * The coroutine that called [downloadApk] sees a [CancellationException] and must not
+     * treat it as a failure. Safe to call when nothing is running.
+     */
+    fun cancelDownload() {
+        downloadJob?.cancel()
         _download.value = UpdateDownload.Idle
     }
 
@@ -221,11 +300,22 @@ class UpdateManager(
             return@withContext "请先允许本应用安装未知来源应用"
         }
 
+        // The system sweeps `cacheDir` while the app is idle, and the Ready phase can outlive
+        // a process death. Checked before the snapshot so a vanished APK does not cost the
+        // user a needless database copy.
+        if (!file.isFile || file.length() == 0L) {
+            return@withContext "安装包已失效，请重新下载"
+        }
+
         // Off the main thread: this copies the database file.
         if (!DatabaseBackup.snapshot(context)) {
             return@withContext "无法备份本地数据，已取消安装"
         }
 
+        // Wrapped because `FileProvider` throws `IllegalArgumentException` when the file is
+        // outside every `<cache-path>` in file_paths.xml, or when the authority is missing
+        // from the merged manifest - both are configuration mistakes that must surface as a
+        // message, not as a crash in the middle of an update.
         runCatching {
             val uri = FileProvider.getUriForFile(
                 context,
@@ -235,7 +325,8 @@ class UpdateManager(
 
             val intent = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, APK_MIME_TYPE)
-                // Without these the installer cannot read the content URI.
+                // Without the read grant the installer cannot open the content URI; without
+                // NEW_TASK it cannot be launched from an application context.
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 

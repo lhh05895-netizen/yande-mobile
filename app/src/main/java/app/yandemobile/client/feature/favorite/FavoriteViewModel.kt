@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -117,17 +119,28 @@ class FavoriteViewModel(
     init {
         // Publish the unfiltered list so the detail pager can swipe through favourites
         // itself instead of falling back to a network fetch for purely local content.
+        //
+        // Driven from the grid's own state rather than from a second repository
+        // subscription: both read the same rows, and two collectors would each hold their
+        // own copy of every mapped Post for as long as the screen is alive.
         viewModelScope.launch {
-            repository.observeFavorites().collect { posts ->
-                session.publish(FAVORITES_KEY, posts)
-            }
+            uiState
+                .map { it.allPosts }
+                .distinctUntilChanged()
+                .collect { posts -> session.publish(FAVORITES_KEY, posts) }
         }
 
         // Download flags for the tile shortcut; favourite state is not needed because every
         // tile here is already a favourite.
         viewModelScope.launch {
             downloads.observeDownloads().collect { rows ->
-                quickActions.value = QuickActionState.downloadsOnly(rows)
+                // Only republish when a flag actually changed. The downloads table has no
+                // cap and its flow re-emits the whole table, so an unconditional write here
+                // would recompose the grid on unrelated progress ticks.
+                val next = QuickActionState.downloadsOnly(rows)
+                if (next != quickActions.value) {
+                    quickActions.value = next
+                }
             }
         }
     }

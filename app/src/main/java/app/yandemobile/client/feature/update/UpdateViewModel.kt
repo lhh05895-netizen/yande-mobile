@@ -10,6 +10,7 @@ import app.yandemobile.client.core.update.AvailableRelease
 import app.yandemobile.client.core.update.UpdateCheck
 import app.yandemobile.client.core.update.UpdateDownload
 import app.yandemobile.client.core.update.UpdateManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,7 +80,15 @@ class UpdateViewModel(
         viewModelScope.launch {
             _uiState.value = UpdateUiState(phase = UpdateUiPhase.Checking)
 
-            when (val result = manager.check()) {
+            val result = try {
+                manager.check()
+            } catch (cancelled: CancellationException) {
+                // The ViewModel was cleared. Leave the phase alone: writing to _uiState from a
+                // dead scope is pointless, and the new ViewModel starts from Idle anyway.
+                throw cancelled
+            }
+
+            when (result) {
                 is UpdateCheck.Available -> {
                     current = result.release
                     _uiState.value = UpdateUiState(
@@ -108,7 +117,17 @@ class UpdateViewModel(
         viewModelScope.launch {
             _uiState.value = UpdateUiState(phase = UpdateUiPhase.Downloading(release, 0))
 
-            when (val result = manager.downloadApk(release)) {
+            // Reached only after `manager.downloadApk` has caught and translated every
+            // failure, so the only way out without a value is cancellation - which is
+            // rethrown. Falling back to Available keeps the sheet (and the user's retry)
+            // usable instead of freezing on the progress bar forever.
+            val result = try {
+                manager.downloadApk(release)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            }
+
+            when (result) {
                 is UpdateDownload.Running ->
                     _uiState.value = UpdateUiState(
                         phase = UpdateUiPhase.Downloading(release, result.percent),
@@ -168,7 +187,10 @@ class UpdateViewModel(
     /** Dismisses the sheet and returns to idle, discarding any finished download state. */
     fun dismiss() {
         current = null
-        manager.resetDownload()
+        // Cancels a transfer that may still be running. Without this the coroutine would keep
+        // writing to `cacheDir` after the ViewModel reports Idle, and the next check would be
+        // refused by [isBusy] until it finished on its own.
+        manager.cancelDownload()
         _uiState.value = UpdateUiState()
     }
 

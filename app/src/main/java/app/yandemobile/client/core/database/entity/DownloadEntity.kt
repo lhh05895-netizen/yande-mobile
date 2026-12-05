@@ -1,6 +1,7 @@
 package app.yandemobile.client.core.database.entity
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /** Lifecycle of a download row. */
@@ -32,8 +33,18 @@ enum class DownloadStatus {
  *
  * [postId] is the primary key, which makes "download the same post twice" a no-op at the
  * storage level: the queue checks for an existing row before enqueuing.
+ *
+ * Nothing caps this table, so both whole-table reads are indexed: the screen's
+ * `ORDER BY savedAt DESC`, and the queue's `WHERE status IN (...)` which otherwise scans
+ * every finished download again on each app start.
  */
-@Entity(tableName = "downloads")
+@Entity(
+    tableName = "downloads",
+    indices = [
+        Index(value = ["savedAt"]),
+        Index(value = ["status"]),
+    ],
+)
 data class DownloadEntity(
     @PrimaryKey val postId: Long,
     /** Only the fields needed to render a thumbnail and reopen the file. */

@@ -77,6 +77,22 @@ android {
             signingConfig = signingConfigs.findByName("release")
         }
     }
+
+    /**
+     * Name the artifact after the app and its version.
+     *
+     * The default `app-release.apk` says nothing about which build it is, and the
+     * updater's feed points at an exact filename, so a mismatch there is a silent 404.
+     * Deriving the name from the same `versionName` the updater compares against removes
+     * that whole class of mistake: the release asset, the `update.json` entry and the
+     * installed version are guaranteed to agree.
+     */
+    applicationVariants.all {
+        outputs.all {
+            val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            output.outputFileName = "yande-mobile-${versionName}.apk"
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

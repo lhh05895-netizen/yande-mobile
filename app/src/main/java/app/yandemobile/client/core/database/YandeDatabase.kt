@@ -30,7 +30,7 @@ import java.io.File
         FavoriteFolderEntity::class,
         HistoryEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class YandeDatabase : RoomDatabase() {
@@ -136,13 +136,38 @@ abstract class YandeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the indexes the uncapped tables need to stay readable.
+         *
+         * Favourites and downloads have no row limit, so the grid's `ORDER BY savedAt DESC`
+         * and the folder strip's `GROUP BY folderId` were sorting or scanning the whole
+         * table on every emission. Indexes turn both into ordered walks; the queue's
+         * `WHERE status IN (...)` gets the same treatment.
+         *
+         * Purely additive and data-preserving: `CREATE INDEX` builds a new structure beside
+         * the table and never rewrites it, so no row of either table is touched and an
+         * interrupted upgrade can simply be re-run (hence `IF NOT EXISTS`).
+         *
+         * The names must match what Room derives from the `@Entity(indices = ...)` —
+         * `index_<table>_<columns joined by _>` — because the schema validator compares
+         * this against the exported 5.json and fails the upgrade when they differ.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_favorites_savedAt` ON `favorites` (`savedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_favorites_folderId` ON `favorites` (`folderId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_savedAt` ON `downloads` (`savedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_status` ON `downloads` (`status`)")
+            }
+        }
+
         fun create(context: Context): YandeDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 YandeDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 // Deliberately no fallbackToDestructiveMigration: an app update must never
                 // trade a user's favourites for a clean schema. A missing migration is a
                 // bug to fix, not a case to paper over. [SafetyNetCallback] keeps a

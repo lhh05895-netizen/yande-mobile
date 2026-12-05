@@ -3,6 +3,7 @@ package app.yandemobile.client.core.data
 import app.yandemobile.client.core.database.dao.FavoriteDao
 import app.yandemobile.client.core.database.dao.FavoriteFolderDao
 import app.yandemobile.client.core.database.dao.FolderCount
+import app.yandemobile.client.core.database.entity.FavoriteEntity
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.util.FavoriteMappers.toFavoriteEntity
@@ -11,7 +12,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.withContext
 
 /** A favourite together with the folder it is filed under. */
@@ -44,7 +47,12 @@ class FavoriteRepository(
 ) {
 
     fun observeFavorites(): Flow<List<Post>> =
-        dao.observeAll().map { entities -> entities.map { it.toPost() } }
+        observeFolderedFavorites().map { rows ->
+            // Reuse the Post objects the foldered mapping already built. Room emits a fresh
+            // List of entities on every table change, so mapping twice would double the
+            // per-emission cost for no gain.
+            rows.map { it.post }
+        }
 
     /**
      * Favourites paired with their folder.
@@ -52,10 +60,52 @@ class FavoriteRepository(
      * The plain [observeFavorites] drops the folder column, which the grid needs in order to
      * show only the selected folder without a second query per row.
      */
-    fun observeFolderedFavorites(): Flow<List<FolderedFavorite>> =
-        dao.observeAll().map { entities ->
-            entities.map { FolderedFavorite(post = it.toPost(), folderId = it.folderId) }
-        }
+    fun observeFolderedFavorites(): Flow<List<FolderedFavorite>> = mappedFavorites
+
+    /**
+     * Every favourite, mapped once per row rather than once per emission.
+     *
+     * `observeAll` re-emits the whole table on any change, and the table has no cap, so a
+     * plain `map { rows -> rows.map { it.toPost() } }` would rebuild every Post (tag split,
+     * Rating and URL object allocation) on each save, un-favourite or folder move. At a few
+     * thousand favourites that is thousands of throwaway objects per toggle, all of it on
+     * the collector's thread.
+     *
+     * The cache is keyed by post id and keyed on the row itself, so a changed row still
+     * produces a new Post while every untouched row is reused. `runningFold` carries the
+     * previous cache into each emission, which is the only way to hold a snapshot across
+     * emissions without a mutable field shared between collectors — that would leak one
+     * screen's cache into another's live list.
+     */
+    private val mappedFavorites: Flow<List<FolderedFavorite>> =
+        dao.observeAll()
+            .runningFold(emptyMap<Long, MappedFavorite>()) { cache, entities ->
+                entities.associate { entity ->
+                    val mapped = cache[entity.postId]
+                    if (mapped != null && mapped.entity == entity) {
+                        entity.postId to mapped
+                    } else {
+                        entity.postId to MappedFavorite(
+                            entity = entity,
+                            favorite = FolderedFavorite(
+                                post = entity.toPost(),
+                                folderId = entity.folderId,
+                            ),
+                        )
+                    }
+                }
+            }
+            // The rows come out in savedAt order, which is the order the grid expects.
+            .map { cache -> cache.values.map { it.favorite } }
+            // Re-reads that changed nothing must not produce a new list: it would invalidate
+            // every consumer of the favourites grid for no reason.
+            .distinctUntilChanged()
+
+    /** One cached conversion; the entity is kept so a changed row is detected by equality. */
+    private class MappedFavorite(
+        val entity: FavoriteEntity,
+        val favorite: FolderedFavorite,
+    )
 
     fun observeIsFavorite(postId: Long): Flow<Boolean> = dao.observeIsFavorite(postId)
 
