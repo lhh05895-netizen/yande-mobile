@@ -1,6 +1,6 @@
 {
-  "version": "1.1.1",
-  "notes": "完善下载集合：可直接选用相册中已有的文件夹；顶部标题栏可折叠；提示气泡不再被底部分页条遮挡。",
-  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.1.1/yande-mobile-1.1.1.apk",
-  "apkSize": 3465295
+  "version": "1.2.0",
+  "notes": "下载记录与相册双向同步：移除记录会同步删除图片，相册中删图也会清理记录；新增标签分类识别。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.2.0/yande-mobile-1.2.0.apk",
+  "apkSize": 3498067
 }
