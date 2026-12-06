@@ -50,7 +50,40 @@ object Sizes {
 
     val icon = 24.dp
     val iconSmall = 20.dp
-    val bottomBar = 56.dp
     val topBar = 56.dp
     val shimmerLineHeight = 12.dp
+
+    /**
+     * Height of the bottom navigation bar below its window inset.
+     *
+     * Material's [androidx.compose.material3.NavigationBar] hard-codes 80dp, which is more
+     * than four short Chinese labels need: the icon-plus-label stack fits comfortably in 64,
+     * and every dp here comes straight out of the grid. The bar is therefore hand-rolled in
+     * [app.yandemobile.client.ui.components.AppBottomBar] so this number actually applies
+     * rather than being clipped by the built-in height.
+     *
+     * 64dp still leaves each item a 64x~90dp touch area, well above the 48dp minimum.
+     */
+    val navigationBarHeight = 64.dp
+
+    /**
+     * Height of the floating pager bar.
+     *
+     * Kept below [touchTarget] on purpose: the bar floats over content that the user came
+     * to see, so it has to stay compact, but each button inside it still reserves a full
+     * 48dp touch target and merely overlaps its neighbours' padding. This is the same
+     * trade-off Material makes for a dense toolbar.
+     */
+    val pagerBar = 44.dp
+
+    /**
+     * Extra scroll padding a list adds when the floating pager hangs over it.
+     *
+     * This is *content padding*, not window padding: the list keeps drawing behind and
+     * below the bar (which is what makes the bar look translucent), and this only ensures
+     * the last row can be scrolled clear of it. Reserving it as window padding instead is
+     * what previously ended the grid at the bar's top edge, leaving the translucent bar
+     * hanging over empty background.
+     */
+    val pagerScrollInset = 44.dp + 16.dp
 }

@@ -16,6 +16,7 @@ import app.yandemobile.client.core.util.Mappers.toWikiPage
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Reads from yande.re and hands the UI plain domain objects.
@@ -28,6 +29,18 @@ class PostRepository(
     private val api: YandeApiService,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+
+    /**
+     * Last known total page count per tag expression.
+     *
+     * The pager needs a total to render "3 / 125", and the only way to get one is an
+     * extra request per expression. A gallery reloads its first page on every filter or
+     * content-filter change, so probing unconditionally would double the request count of
+     * ordinary browsing. Caching by expression keeps that to one probe per distinct search
+     * for the lifetime of the process; a stale total is harmless because it only bounds
+     * the jump target, and the pager clamps and re-checks on every load.
+     */
+    private val totalPageCache = ConcurrentHashMap<String, Int>()
 
     suspend fun getPosts(
         tags: String? = null,
@@ -81,6 +94,44 @@ class PostRepository(
         }
     }
 
+    /**
+     * Total number of pages the server would return for [tags].
+     *
+     * Reads `X-Total-Count` from a `limit=1` probe and divides it by the page size the
+     * gallery actually requests, rounding **up** so a partial final page counts as a page:
+     * 41 posts at 40 per page is two pages, the second holding one entry.
+     *
+     * 
+     * Returns `null` - never a made-up number - when the header is missing, unparseable, or
+     * the request fails. Moebooru normally always sends it, but a proxy or a future server
+     * change could drop it, and a fabricated total would make the pager offer jumps that
+     * land on an empty page. `null` degrades the pager to showing the current page only.
+     */
+    suspend fun getTotalPages(
+        tags: String?,
+        pageSize: Int = YandeApiService.DEFAULT_PAGE_SIZE,
+        forceRefresh: Boolean = false,
+    ): Result<Int?> {
+        val key = tags?.takeIf { it.isNotBlank() }.orEmpty()
+        if (!forceRefresh) {
+            totalPageCache[key]?.let { return Result.success(it) }
+        }
+
+        return runCatching {
+            withContext(ioDispatcher) {
+                val response = api.getPostCountProbe(tags = key.ifBlank { null }, limit = 1)
+                val total = response.headers()[TOTAL_COUNT_HEADER]?.trim()?.toLongOrNull()
+                    ?: return@withContext null
+
+                // Long maths because the count is a long and pageSize an Int; a count near
+                // Int.MAX_VALUE would silently overflow an Int multiplication.
+                val pages = ((total + pageSize - 1) / pageSize).toInt().coerceAtLeast(1)
+                totalPageCache[key] = pages
+                pages
+            }
+        }
+    }
+
     suspend fun getTags(
         page: Int = 1,
         order: String = "count",
@@ -119,5 +170,15 @@ class PostRepository(
 
     suspend fun getWiki(query: String): Result<List<WikiPage>> = runCatching {
         withContext(ioDispatcher) { api.getWikis(query).map { it.toWikiPage() } }
+    }
+
+    private companion object {
+        /**
+         * Moebooru's result count header.
+         *
+         * Not part of any documented API contract, but it is what the site's own
+         * JavaScript pager reads, and it is the only place the total is exposed.
+         */
+        const val TOTAL_COUNT_HEADER = "X-Total-Count"
     }
 }

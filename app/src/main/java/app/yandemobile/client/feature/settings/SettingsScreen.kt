@@ -43,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.yandemobile.client.BuildConfig
 import app.yandemobile.client.core.data.ContentFilter
 import app.yandemobile.client.core.data.GridStyle
@@ -55,29 +54,52 @@ import app.yandemobile.client.ui.theme.AppSettingsUiState
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
-import app.yandemobile.client.ui.theme.ThemeViewModel
 
+/**
+ * Settings screen, driven by the ViewModel that owns the app-wide UI state.
+ *
+ * [viewModel] must be the same instance the shell renders from — see
+ * [app.yandemobile.client.MainActivity]. Creating a second one here used to mean the screen
+ * wrote through one ViewModel while displaying another's state, so clearing the image cache
+ * emptied the disk but the reported figure stayed at its old value until a restart.
+ */
 @Composable
 fun SettingsRoute(
     settings: AppSettingsUiState,
+    onThemeMode: (ThemeMode) -> Unit,
+    onDynamicColor: (Boolean) -> Unit,
+    onGridStyle: (GridStyle) -> Unit,
+    onGridSpacing: (Int) -> Unit,
+    onContentFilter: (ContentFilter) -> Unit,
+    onImageQuality: (ImageQuality) -> Unit,
+    onGridQuality: (ImageQuality) -> Unit,
+    onDownloadCollection: (Long) -> Unit,
+    onFavoriteDownloadExclusive: (Boolean) -> Unit,
+    onExclusiveNoticeShown: () -> Unit,
+    onClearCache: () -> Unit,
+    onBlockTag: (String) -> Unit,
+    onUnblockTag: (String) -> Unit,
     onCheckUpdate: () -> Unit,
+    onBackupData: () -> Unit,
     modifier: Modifier = Modifier,
-    viewModel: ThemeViewModel = viewModel(factory = ThemeViewModel.factory()),
 ) {
     SettingsScreen(
         settings = settings,
-        onThemeMode = viewModel::setThemeMode,
-        onDynamicColor = viewModel::setDynamicColor,
-        onGridStyle = viewModel::setGridStyle,
-        onGridSpacing = viewModel::setGridSpacing,
-        onContentFilter = viewModel::setContentFilter,
-        onImageQuality = viewModel::setImageQuality,
-        onGridQuality = viewModel::setGridQuality,
-        onClearCache = viewModel::clearCache,
-        onBlockTag = viewModel::blockTag,
-        onUnblockTag = viewModel::unblockTag,
+        onThemeMode = onThemeMode,
+        onDynamicColor = onDynamicColor,
+        onGridStyle = onGridStyle,
+        onGridSpacing = onGridSpacing,
+        onContentFilter = onContentFilter,
+        onImageQuality = onImageQuality,
+        onGridQuality = onGridQuality,
+        onDownloadCollection = onDownloadCollection,
+        onFavoriteDownloadExclusive = onFavoriteDownloadExclusive,
+        onExclusiveNoticeShown = onExclusiveNoticeShown,
+        onClearCache = onClearCache,
+        onBlockTag = onBlockTag,
+        onUnblockTag = onUnblockTag,
         onCheckUpdate = onCheckUpdate,
-        onBackupData = viewModel::backupDatabase,
+        onBackupData = onBackupData,
         modifier = modifier,
     )
 }
@@ -93,6 +115,9 @@ fun SettingsScreen(
     onContentFilter: (ContentFilter) -> Unit,
     onImageQuality: (ImageQuality) -> Unit,
     onGridQuality: (ImageQuality) -> Unit,
+    onDownloadCollection: (Long) -> Unit,
+    onFavoriteDownloadExclusive: (Boolean) -> Unit,
+    onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onBlockTag: (String) -> Unit,
     onUnblockTag: (String) -> Unit,
@@ -107,6 +132,58 @@ fun SettingsScreen(
     // Which picker is open, if any. One slot rather than a boolean per group: two sheets
     // can never be open at once, and a single value makes that impossible by construction.
     var sheet by remember { mutableStateOf<SettingsSheet?>(null) }
+
+    // Turning the mode on always asks first, whether or not conflicting rows exist.
+     // Holds the switch's value we are about to apply; null when no dialog is open.
+    var pendingExclusive by remember { mutableStateOf<Boolean?>(null) }
+
+    // Turning the mode on is confirmed before anything is written. It is not only a
+     // preference: enabling it deletes favourite records whose post is already downloaded,
+     // and that cleanup is not undoable by turning the switch back off. Asking every time
+    // keeps the one case with no conflicts from feeling inconsistent with the one that has.
+    pendingExclusive?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingExclusive = null },
+            title = {
+                Text(if (target) "开启收藏与下载互斥模式？" else "关闭收藏与下载互斥模式？")
+            },
+            text = {
+                Text(
+                    if (target) {
+                        "开启后下载优先：已下载的图片将无法收藏，收藏后下载成功会自动取消收藏。\n\n" +
+                            "如果部分图片既已下载又存在于收藏列表，会在这时自动清理这些收藏记录，" +
+                            "下载记录和本地文件不会受到影响。"
+                    } else {
+                        "关闭后收藏和下载可以同时存在。已清理的收藏记录不会自动恢复。"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onFavoriteDownloadExclusive(target)
+                        pendingExclusive = null
+                    }
+                ) { Text(if (target) "开启" else "关闭") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingExclusive = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // Shown after the fact, and only when the cleanup actually removed something: the
+    // confirmation above covered the intent, this one reports what happened.
+    settings.exclusiveCleanupNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = onExclusiveNoticeShown,
+            title = { Text("已清理冲突收藏") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = onExclusiveNoticeShown) { Text("知道了") }
+            },
+        )
+    }
 
     pendingFilter?.let { target ->
         AlertDialog(
@@ -159,6 +236,15 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                // Bottom room for the shell's bottom bar, which floats *over* the content
+                // rather than sitting below it. Without this the last few rows could not be
+                // scrolled clear of it: the list believed it had reached its end while the
+                // navigation bar was still covering whatever was under it.
+                //
+                // Scroll padding, not window padding - the content keeps drawing behind the
+                // bar, which is what lets its translucency show through, and the extra space
+                // only guarantees the final row can be brought fully into view.
+                .padding(bottom = Sizes.navigationBarHeight + Spacing.lg)
                 .verticalScroll(rememberScrollState()),
         ) {
             // Ordered by how often each one is touched: appearance first, because it is
@@ -228,6 +314,32 @@ fun SettingsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SectionHeader("存储")
+            ValueRow(
+                title = "默认下载集合",
+                value = settings.downloadCollectionName,
+                onClick = { sheet = SettingsSheet.DownloadCollection },
+                testTag = TAG_DOWNLOAD_COLLECTION,
+            )
+            Hint("下载的图片会保存到相册的 Pictures/<集合名> 目录；在下载页长按下载按钮可以临时选择其他集合。")
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SectionHeader("收藏与下载")
+            SwitchRow(
+                title = "收藏与下载互斥模式",
+                subtitle = if (settings.favoriteDownloadExclusive) {
+                    "已开启：下载优先，已下载的图片无法收藏"
+                } else {
+                    "已关闭：收藏和下载可以同时存在"
+                },
+                checked = settings.favoriteDownloadExclusive,
+                // Opens the confirmation instead of writing the flag: turning this on can
+                // delete favourite records, so a single stray tap should not be enough.
+                onCheckedChange = { pendingExclusive = it },
+            )
+            Hint(
+                "开启后下载优先：已下载的图片不能收藏，收藏后下载成功会自动取消收藏。" +
+                    "开启时会自动清理既已下载又在收藏中的记录，下载文件与下载列表不受影响。"
+            )
             CacheRow(
                 stats = settings.cacheStats,
                 isClearing = settings.isClearingCache,
@@ -298,6 +410,18 @@ fun SettingsScreen(
             options = ImageQuality.entries.map { it to it.imageLabel() },
             selected = settings.imageQuality,
             onSelect = onImageQuality,
+            onDismiss = { sheet = null },
+        )
+
+        // Collections are managed on the downloads screen; this sheet only picks the
+        // default, so it cannot create one and leave a half-configured state behind.
+        SettingsSheet.DownloadCollection -> ChoiceSheet(
+            title = "默认下载集合",
+            // Keyed by id rather than by the display model: the sheet compares values for
+            // equality, and DownloadCollection is not value-comparable once counts differ.
+            options = settings.downloadCollections.map { it.id to it.name },
+            selected = settings.downloadCollectionId,
+            onSelect = onDownloadCollection,
             onDismiss = { sheet = null },
         )
 
@@ -435,6 +559,7 @@ const val TAG_GRID_STYLE = "settings_grid_style"
 const val TAG_GRID_SPACING = "settings_grid_spacing"
 const val TAG_GRID_QUALITY = "settings_grid_quality"
 const val TAG_IMAGE_QUALITY = "settings_image_quality"
+const val TAG_DOWNLOAD_COLLECTION = "settings_download_collection"
 const val TAG_CONTENT_FILTER = "settings_content_filter"
 const val TAG_BLACKLIST = "settings_blacklist"
 
@@ -578,6 +703,7 @@ private enum class SettingsSheet {
     Spacing,
     GridQuality,
     ImageQuality,
+    DownloadCollection,
     Content,
     Blacklist,
 }

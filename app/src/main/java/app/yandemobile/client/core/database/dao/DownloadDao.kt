@@ -8,6 +8,13 @@ import app.yandemobile.client.core.database.entity.DownloadEntity
 import app.yandemobile.client.core.database.entity.DownloadStatus
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Downloads, keyed by post id.
+ *
+ * A post is downloaded at most once; its collection is a filing decision on that row, not a
+ * second copy. So writes address the row by `postId` alone, and "is this downloaded" is a
+ * single lookup rather than one per collection.
+ */
 @Dao
 interface DownloadDao {
 
@@ -28,10 +35,25 @@ interface DownloadDao {
     @Query("SELECT EXISTS(SELECT 1 FROM downloads WHERE postId = :postId)")
     suspend fun exists(postId: Long): Boolean
 
+    /**
+     * Status of one post, observed.
+     *
+     * The detail screen needs this rather than a one-shot read: removing the record on the
+     * downloads screen has to put the pager's button back to "not downloaded" without the
+     * user swiping away and back. Null means no row at all, which the caller treats as
+     * never downloaded.
+     */
+    @Query("SELECT status FROM downloads WHERE postId = :postId")
+    fun observeStatusOf(postId: Long): Flow<String?>
+
     @Query("SELECT status FROM downloads WHERE postId = :postId")
     suspend fun statusOf(postId: Long): String?
 
-    /** REPLACE so re-downloading the same post refreshes its row instead of failing. */
+    /** Which collection a downloaded post is filed under; null when it is not downloaded. */
+    @Query("SELECT collectionId FROM downloads WHERE postId = :postId")
+    suspend fun collectionOf(postId: Long): Long?
+
+    /** REPLACE so re-downloading a post refreshes its row instead of failing. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: DownloadEntity)
 
@@ -63,6 +85,16 @@ interface DownloadDao {
         uri: String = "",
         error: String? = null,
     )
+
+    /**
+     * Re-files a download into another collection.
+     *
+     * The file is not moved: the row records where the bytes already are, and the gallery
+     * folder was decided when they were written. Moving it would mean rewriting a MediaStore
+     * row, which is a much larger operation than the user asked for.
+     */
+    @Query("UPDATE downloads SET collectionId = :collectionId WHERE postId = :postId")
+    suspend fun moveToCollection(postId: Long, collectionId: Long)
 
     @Query(
         """

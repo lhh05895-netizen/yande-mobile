@@ -27,6 +27,10 @@ import java.io.InputStream
  *   appear in the gallery app until the next reboot.
  *
  * Callers on API <= 28 must hold WRITE_EXTERNAL_STORAGE; see [requiresLegacyPermission].
+ *
+ * The album is a parameter rather than a constant: downloads are filed into user-created
+ * collections, and each collection is a real sub-folder under Pictures so the gallery app
+ * shows it as an album.
  */
 class ImageDownloader(
     private val context: Context,
@@ -70,6 +74,7 @@ class ImageDownloader(
     suspend fun downloadWithProgress(
         url: String,
         fileName: String,
+        album: String = ALBUM,
         onProgress: (Int) -> Unit,
     ): ProgressResult = withContext(ioDispatcher) {
         if (url.isBlank()) return@withContext ProgressResult.Failure("没有可下载的地址")
@@ -126,9 +131,9 @@ class ImageDownloader(
                 }
 
                 val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    saveViaMediaStore(counting, fileName)
+                    saveViaMediaStore(counting, fileName, album)
                 } else {
-                    saveToPublicPictures(counting, fileName)
+                    saveToPublicPictures(counting, fileName, album)
                 }
 
                 when (result) {
@@ -148,7 +153,11 @@ class ImageDownloader(
         }
     }
 
-    suspend fun download(url: String, fileName: String): Result = withContext(ioDispatcher) {
+    suspend fun download(
+        url: String,
+        fileName: String,
+        album: String = ALBUM,
+    ): Result = withContext(ioDispatcher) {
         if (url.isBlank()) return@withContext Result.Failure("没有可下载的地址")
 
         val request = Request.Builder()
@@ -164,9 +173,9 @@ class ImageDownloader(
                 }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    saveViaMediaStore(response.body.byteStream(), fileName)
+                    saveViaMediaStore(response.body.byteStream(), fileName, album)
                 } else {
-                    saveToPublicPictures(response.body.byteStream(), fileName)
+                    saveToPublicPictures(response.body.byteStream(), fileName, album)
                 }
             }
         } catch (e: Exception) {
@@ -174,12 +183,17 @@ class ImageDownloader(
         }
     }
 
-    private fun saveViaMediaStore(input: InputStream, fileName: String): Result {
+    /**
+     * @param album sub-folder under Pictures. MediaStore creates it on demand, so a newly
+     *   created collection needs no pre-registration — the first download into it makes the
+     *   album appear in the gallery.
+     */
+    private fun saveViaMediaStore(input: InputStream, fileName: String, album: String): Result {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
             put(MediaStore.Images.Media.MIME_TYPE, mimeTypeOf(fileName))
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$album")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
 
@@ -205,11 +219,11 @@ class ImageDownloader(
         }
     }
 
-    private fun saveToPublicPictures(input: InputStream, fileName: String): Result {
+    private fun saveToPublicPictures(input: InputStream, fileName: String, album: String): Result {
         return try {
             val picturesDir = picturesDirectory()
-            val targetDir = File(picturesDir, ALBUM).apply { if (!exists()) mkdirs() }
-            val target = File(targetDir, uniqueName(fileName))
+            val targetDir = File(picturesDir, album).apply { if (!exists()) mkdirs() }
+            val target = File(targetDir, uniqueName(fileName, album))
 
             target.outputStream().use { output -> input.copyTo(output) }
 
@@ -227,8 +241,8 @@ class ImageDownloader(
     }
 
     /** Avoids overwriting an existing download when the same post is saved twice. */
-    private fun uniqueName(fileName: String): String {
-        val dir = File(picturesDirectory(), ALBUM)
+    private fun uniqueName(fileName: String, album: String): String {
+        val dir = File(picturesDirectory(), album)
         if (!File(dir, fileName).exists()) return fileName
 
         val dot = fileName.lastIndexOf('.')
@@ -251,7 +265,12 @@ class ImageDownloader(
     }
 
     companion object {
-        /** Sub-folder under Pictures. */
+        /**
+         * Fallback album, used when no collection is supplied.
+         *
+         * Kept identical to the name the app used before collections existed, so files
+         * downloaded by older versions stay in the folder the UI still points at.
+         */
         const val ALBUM = "Yande"
 
         /** Builds a stable, human-readable file name from a post. */

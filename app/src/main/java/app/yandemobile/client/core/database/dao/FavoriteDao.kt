@@ -42,4 +42,23 @@ interface FavoriteDao {
     /** Reading the current folder lets the move action stay idempotent. */
     @Query("SELECT folderId FROM favorites WHERE postId = :postId")
     suspend fun folderOf(postId: Long): Long?
+
+    /**
+     * Removes every favourite whose post is also downloaded.
+     *
+     * A set-based DELETE driven by a subquery rather than a read-then-delete loop: the
+     * cleanup runs when the user flips the exclusive switch, and both tables can hold
+     * thousands of rows. Done as one statement it is also atomic with respect to anything
+     * else observing the table.
+     *
+     * Only `favorites` is touched; the `downloads` rows and the files on disk are left
+     * exactly as they were, which is what rule 3 of the mutual-exclusion spec requires.
+     *
+     * @return the number of rows deleted, so the caller can decide whether to show a prompt.
+     */
+    @Query("DELETE FROM favorites WHERE postId IN (SELECT postId FROM downloads)")
+    suspend fun deleteDownloaded(): Int
+
+    @Query("SELECT COUNT(*) FROM favorites")
+    suspend fun count(): Int
 }

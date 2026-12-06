@@ -56,10 +56,21 @@ class ImageCacheManager(
             loader.memoryCache?.clear()
             loader.diskCache?.clear()
 
-            // Coil only knows about the directory it was configured with; the legacy one
-            // has to be removed by hand or it lingers after the clear.
+            // Coil's own clear() only marks entries dead; the files stay on disk until the
+            // cache needs the room. Deleting them here is what makes "clear" mean what the
+            // button says and what makes the reported figure drop immediately.
+            //
+            // Directories are kept, and so is the journal inside them. Coil keeps an open
+            // handle on it; removing the directory out from under that handle left the cache
+            // in a state where the next write recreated it with no valid journal, and the
+            // reported size then stayed at a stale multi-megabyte figure until the process
+            // was restarted - which is exactly the bug this method had.
             diskCacheDirectories().forEach { dir ->
-                runCatching { dir.deleteRecursively() }
+                runCatching {
+                    dir.listFiles()
+                        ?.filterNot { it.name == JOURNAL_FILE }
+                        ?.forEach { child -> runCatching { child.deleteRecursively() } }
+                }
             }
         }.map { }
     }
@@ -78,6 +89,15 @@ class ImageCacheManager(
     ).filter { it.exists() }
 
     companion object {
+        /**
+         * okio's journal file name.
+         *
+         * `DiskLruCache` keeps its index here and holds the handle open for the process's
+         * lifetime, so it must survive a clear. Deleting it is what made the cache report a
+         * stale size until the app restarted.
+         */
+        private const val JOURNAL_FILE = "journal"
+
         /** Matches Coil 3's default directory name. */
         private const val COIL_CACHE_DIR = "image_cache"
 

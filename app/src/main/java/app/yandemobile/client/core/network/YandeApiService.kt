@@ -4,6 +4,7 @@ import app.yandemobile.client.core.network.dto.PoolDto
 import app.yandemobile.client.core.network.dto.PostDto
 import app.yandemobile.client.core.network.dto.TagDto
 import app.yandemobile.client.core.network.dto.WikiDto
+import retrofit2.Response
 import retrofit2.http.GET
 import retrofit2.http.Query
 
@@ -27,6 +28,26 @@ interface YandeApiService {
         @Query("limit") limit: Int = DEFAULT_PAGE_SIZE,
         @Query("page") page: Int = 1,
     ): List<PostDto>
+
+    /**
+     * Same endpoint as [getPosts], but returns the raw [Response] so the caller can read
+     * the `X-Total-Count` header.
+     *
+     * yande.re (Moebooru) never puts the result count in the body - `/post.json` is a bare
+     * JSON array - so this header is the only way to learn the total. The pager asks for a
+     * single row and ignores the body entirely: the point is the header, and `limit=1`
+     * makes that probe as cheap as the API allows.
+     *
+     * A separate method rather than a return-type change on [getPosts], because wrapping
+     * every list call in a [Response] would push header handling into every caller for the
+     * benefit of one.
+     */
+    @GET("post.json")
+    suspend fun getPostCountProbe(
+        @Query("tags") tags: String? = null,
+        @Query("limit") limit: Int = 1,
+        @Query("page") page: Int = 1,
+    ): Response<List<PostDto>>
 
     /**
      * The site's own "popular" lists.

@@ -1,18 +1,26 @@
 package app.yandemobile.client.feature.gallery
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -32,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -40,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,22 +57,51 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.yandemobile.client.core.data.GridStyle
 import app.yandemobile.client.core.model.ImageQuality
+import app.yandemobile.client.core.data.DownloadCollection
+import app.yandemobile.client.core.data.FavoriteFolder
+import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
+import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.model.PostFilter
+import app.yandemobile.client.core.util.ImageDownloader
+import app.yandemobile.client.feature.downloads.CollectionPickerSheet
+import app.yandemobile.client.feature.favorite.FavoriteFolderPickerSheet
 import app.yandemobile.client.core.model.TagQuery
 import app.yandemobile.client.feature.discover.FilterSheet
 import app.yandemobile.client.feature.gallery.components.AddTagDialog
 import app.yandemobile.client.feature.gallery.components.PostCard
+import app.yandemobile.client.feature.gallery.components.QuickDownloadState
 import app.yandemobile.client.feature.gallery.components.TagFilterBar
+import app.yandemobile.client.ui.components.CollapsingTopHeader
 import app.yandemobile.client.ui.components.EmptyView
 import app.yandemobile.client.ui.components.ErrorRetry
 import app.yandemobile.client.ui.components.LoadingBox
+import app.yandemobile.client.ui.components.HeaderBarWindowInsets
+import app.yandemobile.client.ui.components.headerBarColors
+import app.yandemobile.client.ui.components.CHROME_MOVE_MILLIS
+import app.yandemobile.client.ui.components.headerOffset
+import app.yandemobile.client.ui.components.pageOfIndex
+import app.yandemobile.client.ui.components.rememberChromeHidden
+import app.yandemobile.client.ui.components.rememberVisiblePage
+import app.yandemobile.client.ui.components.scrollOffsetOf
+import app.yandemobile.client.ui.components.MESSAGE_TOP_FRACTION
+import app.yandemobile.client.ui.components.MessageHost
+import app.yandemobile.client.ui.components.MessageHostAlignment
+import app.yandemobile.client.ui.navigation.LocalPagerJumpBus
+import app.yandemobile.client.ui.navigation.PublishChrome
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
@@ -99,17 +138,34 @@ fun GalleryRoute(
     modeSelector: (@Composable () -> Unit)? = null,
     onTagSubmitted: ((TagQuery, PostFilter) -> Unit)? = null,
     onPostClick: (List<Post>, Int) -> Unit = { _, _ -> },
+    /** True for the bottom-bar roots, which keep the pager visible under the grid. */
+    showPager: Boolean = false,
     viewModel: GalleryViewModel = viewModel(
         factory = GalleryViewModel.factory(initialQuery),
     ),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    // Lifted out of GalleryScreen so the pager can drive it: a jump has to scroll this
+    // exact state, and the bar needs to read its position back to display the page.
+    val staggeredState = rememberLazyStaggeredGridState()
+    val gridState = rememberLazyGridState()
+
     // Plain remember, not rememberSaveable: a sheet that was open when the process was
     // killed should not re-open by itself on restore. Restoring an already-expanded
     // ModalBottomSheet during the first frame is also a known source of window glitches.
     var showAddTagDialog by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
+
+    // Feedback for the quick actions. Without this, tapping download on a post that is
+    // already downloaded looked like a dead button: the queue refuses the request and
+    // nothing on screen changes.
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.message) {
+        val text = uiState.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(text)
+        viewModel.consumeMessage()
+    }
 
     if (showAddTagDialog) {
         AddTagDialog(
@@ -139,109 +195,377 @@ fun GalleryRoute(
         )
     }
 
+    // The page the grid is showing, from scroll position.
+    //
+    // `derivedStateOf` rather than a helper that re-emits from a flow: it recomputes only
+    // when one of the states it actually read changes, and reading the scroll state inside
+    // the block is what registers that dependency.
+    val visiblePage by remember(gridStyle) {
+        derivedStateOf {
+            val index = if (gridStyle == GridStyle.STAGGERED) {
+                staggeredState.firstVisibleItemIndex
+            } else {
+                gridState.firstVisibleItemIndex
+            }
+            index
+        }
+    }
+    // The bottom bar steps aside while the user reads, and comes back on any upward motion.
+    // The chrome steps aside while the user reads, and comes back on any upward motion.
+    val chromeHidden by rememberChromeHidden(
+        scrollOffset = {
+            if (gridStyle == GridStyle.STAGGERED) {
+                scrollOffsetOf(
+                    staggeredState.firstVisibleItemIndex,
+                    staggeredState.firstVisibleItemScrollOffset,
+                )
+            } else {
+                scrollOffsetOf(
+                    gridState.firstVisibleItemIndex,
+                    gridState.firstVisibleItemScrollOffset,
+                )
+            }
+        },
+        key = gridStyle,
+        // Stops the end-of-list jitter from reading as an upward flick: once the grid has
+        // no room ahead, its offset is bounce, not movement.
+        canScrollForward = {
+            if (gridStyle == GridStyle.STAGGERED) {
+                staggeredState.canScrollForward
+            } else {
+                gridState.canScrollForward
+            }
+        },
+    )
+
+    // The index the grid is scrolled to; the page is resolved from it against the real page
+    // boundaries, which the blacklist makes shorter than the nominal page size.
+    val pager = uiState.pagerState(visibleIndex = visiblePage)
+    if (showPager) {
+        // The top bar follows the bottom bar rather than having a direction rule of its
+        // own: one gesture, one moment, two surfaces leaving together. A second tracker
+        // here would let the bars disagree by a frame and look like they belonged to
+        // different screens.
+        PublishChrome(pager = pager, hidden = chromeHidden, topBarHidden = chromeHidden)
+    }
+
+    // Page requests from the shell's pager bar, and the scroll that completes them.
+    //
+    // One effect, not two. Splitting "act on the request" and "scroll where it landed"
+    // would make them race over the same slot. Doing the jump and its scroll in sequence
+    // removes that entirely.
+    //
+    // `productionState` is read through `rememberUpdatedState`: this effect is launched once
+    // and then suspended, so a plain capture of `uiState` would freeze at whatever it was on
+    // first composition - and every `snapshotFlow` below would observe stale values forever.
+    val jumpBus = LocalPagerJumpBus.current
+    val latestState by rememberUpdatedState(uiState)
+    LaunchedEffect(showPager, jumpBus, gridStyle) {
+        if (!showPager) return@LaunchedEffect
+        jumpBus.requests.collect { target ->
+            viewModel.goToPage(target)
+
+            // Wait until the fetch the jump may have started has finished *and* the list has
+            // grown past the start of the target page. Reading the loaded page boundaries is
+            // the honest signal: a lazy layout only knows about new items after it lays them
+            // out, and scrolling before that clamps to the old count and leaves the user in
+            // place while the bar claims a new page.
+            snapshotFlow {
+                val state = latestState
+                val count = if (gridStyle == GridStyle.STAGGERED) {
+                    staggeredState.layoutInfo.totalItemsCount
+                } else {
+                    gridState.layoutInfo.totalItemsCount
+                }
+                Triple(state.isPageLoading, count, state.pageStarts.containsKey(target))
+            }.first { (loading, count, hasBoundary) ->
+                !loading && hasBoundary && count > viewModel.indexOfPageStart(target)
+            }
+
+            val index = viewModel.indexOfPageStart(target)
+            if (gridStyle == GridStyle.STAGGERED) {
+                staggeredState.scrollToItem(index)
+            } else {
+                gridState.scrollToItem(index)
+            }
+        }
+    }
+
+    // Height of the top bar plus the active-filter strip, measured rather than assumed: the
+    // chip row only exists while a filter is active, so the number changes at runtime.
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+
+    // The header is drawn at y = 0 with no window inset, so it has to reserve the status
+    // bar itself while it is on screen. Measured rather than assumed, because the inset
+    // varies by device, cutout and orientation.
+    val density = LocalDensity.current
+    val statusBarInsetPx = with(density) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding().roundToPx()
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    if (modeSelector != null && uiState.query.isEmpty) {
-                        modeSelector()
-                    } else {
-                        Text(
-                            text = when {
-                                !uiState.query.isEmpty -> uiState.query.expression.orEmpty()
-                                else -> "发现"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    if (showBack) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "返回",
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    if (onOpenHistory != null) {
-                        IconButton(onClick = onOpenHistory) {
-                            Icon(
-                                imageVector = Icons.Filled.DateRange,
-                                contentDescription = "浏览历史",
-                                modifier = Modifier.size(Sizes.icon),
-                            )
-                        }
-                    }
-                    IconButton(onClick = { onOpenSearch?.invoke() ?: run { showAddTagDialog = true } }) {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = "搜索标签",
-                            modifier = Modifier.size(Sizes.icon),
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showFilterSheet = true }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.List,
-                                contentDescription = "筛选",
-                                modifier = Modifier.size(Sizes.icon),
-                            )
-                        }
-                        // Badge: how many filters are active, so the user can see the feed
-                        // is narrowed without opening the sheet.
-                        if (uiState.filter.activeCount > 0) {
-                            Surface(
-                                shape = Radius.pillShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 6.dp, end = 6.dp),
-                            ) {
-                                Text(
-                                    text = uiState.filter.activeCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 5.dp),
-                                )
-                            }
-                        }
-                    }
-                },
-            )
-        },
+        // No Scaffold top bar: a Scaffold reserves its top bar's height for ever, and this
+        // one has to leave the layout while the user scrolls. The header is drawn as an
+        // overlay below instead, and the list's padding makes room for it.
+        contentWindowInsets = WindowInsets(0),
+        // The message is positioned by hand at the end of the content instead of through
+        // the Scaffold slot: the default host sits on the bottom edge, where the floating
+        // pager bar covers it.
     ) { innerPadding ->
-        Column(modifier = Modifier.padding(innerPadding)) {
-            if (uiState.isFiltered) {
-                ActiveFilterBar(
-                    query = uiState.query,
-                    filter = uiState.filter,
-                    onRemoveTag = viewModel::removeTag,
-                    onRemoveFilter = { viewModel.applyFilter(PostFilter.Default) },
-                    // Opens the same dialog the toolbar's search action does, so a tag can
-                    // be added to the current combination without leaving this gallery.
-                    onAddTag = { showAddTagDialog = true },
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            // How far the list drops while the header is on screen.
+            //
+            // *Both* heights: the header occupies real space at the top rather than floating
+            // over the content, so reserving only the system inset left the bar's own 56dp
+            // covering row one. It collapses to zero while the header is away, which is what
+            // gives the immersive state the full screen.
+            val headerShiftDp = with(LocalDensity.current) {
+                statusBarInsetPx.toDp() + headerHeightPx.toDp()
+            }
+            val statusBarShift by animateDpAsState(
+                targetValue = if (chromeHidden) 0.dp else headerShiftDp,
+                animationSpec = tween(durationMillis = CHROME_MOVE_MILLIS),
+                label = "gridStatusBarShift",
+            )
+
+            // Where the message sits: a fraction of the window height rather than a fixed
+            // dp, so it lands in the same band on a tall phone and a short one. Reads the
+            // container size rather than the configuration so a multi-window or foldable
+            // split gives this pane's height, not the whole screen's.
+            val windowHeightDp = with(LocalDensity.current) {
+                LocalWindowInfo.current.containerSize.height.toDp()
+            }
+            val messageTopPadding = (windowHeightDp * MESSAGE_TOP_FRACTION)
+                .coerceAtLeast(Spacing.xxl)
+
+            // While the header is away, the list must still be able to scroll *up*
+            // somewhere, or the user is trapped: a short feed that exactly fills the screen
+            // has no scroll room, so there is no gesture that could bring the header back -
+            // and the downward pull that would have done it is claimed by pull-to-refresh
+            // instead, which reloads the list and leaves the bar hidden.
+            //
+            // So the immersive state always carries a screen's worth of trailing scroll
+            // space. It is invisible while the content is long; it only matters for the
+            // short lists, which is exactly where the dead end was.
+            val rescueSpaceDp = with(LocalDensity.current) {
+                if (chromeHidden) headerShiftDp else 0.dp
+            }
+
+            // The grid is clipped to the space *below* the header, and its top padding is
+            // scroll padding rather than layout padding.
+            //
+            // The clip is what makes the header behave at every scroll position, not just at
+            // the top. Scroll padding alone only shifts the resting position of row one: once
+            // the user is halfway down and the header comes back on an upward flick, padding
+            // has nothing left to reserve against and the bar simply lands on top of whatever
+            // tile is under it. Clipping the grid's viewport to start below the header means
+            // the bar can never overlap a tile - the content is cut off at the bar's bottom
+            // edge, which is what "the list starts under the bar" has to mean while scrolled.
+            //
+            // It does not slice row one at rest, because the scroll padding above already
+            // places the first row below the clip line. The two work as a pair: padding puts
+            // the content in the right place, the clip keeps it there.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = statusBarShift)
+                    .clipToBounds(),
+            ) {
+                GalleryScreen(
+                    uiState = uiState,
+                    gridStyle = gridStyle,
+                    gridSpacing = gridSpacing,
+                    gridQuality = gridQuality,
+                    staggeredState = staggeredState,
+                    gridState = gridState,
+                    rescueSpaceDp = rescueSpaceDp,
+                    onRefresh = viewModel::refresh,
+                    onRetry = viewModel::retry,
+                    onLoadMore = viewModel::loadMore,
+                    onPostClick = onPostClick,
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onDownload = viewModel::download,
+                    // Long-press targets for the two tile shortcuts; the grid opens the same
+                    // pickers the detail screen does.
+                    onGridFavoriteInto = viewModel::favoriteInto,
+                    onGridCreateFolderAndFavorite = viewModel::createFolderAndFavorite,
+                    onGridDownloadInto = viewModel::downloadInto,
+                    onGridCreateCollectionAndDownload = viewModel::createCollectionAndDownload,
+                    favoriteFolders = uiState.favoriteFolders,
+                    downloadCollections = uiState.downloadCollections,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
 
-            GalleryScreen(
-                uiState = uiState,
-                gridStyle = gridStyle,
-                gridSpacing = gridSpacing,
-                gridQuality = gridQuality,
-                onRefresh = viewModel::refresh,
-                onRetry = viewModel::retry,
-                onLoadMore = viewModel::loadMore,
-                onPostClick = onPostClick,
-                onToggleFavorite = viewModel::toggleFavorite,
-                onDownload = viewModel::download,
-                modifier = Modifier.fillMaxSize(),
+            // Drawn after the grid so it sits over it.
+            CollapsingTopHeader(
+                hidden = chromeHidden,
+                heightPx = { headerHeightPx = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset {
+                        IntOffset(
+                            x = 0,
+                            y = headerOffset(chromeHidden, headerHeightPx, statusBarInsetPx),
+                        )
+                    },
+            ) {
+                TopAppBar(
+                    // The caller has already moved this header below the status bar; letting
+                    // the bar add its own inset would reserve that height a second time as
+                    // empty space inside its surface, leaving the bar floating mid-screen
+                    // with the grid visible above it.
+                    windowInsets = HeaderBarWindowInsets,
+                    // Painted with the header's own colour, not `surface`: see [headerBarColors].
+                    colors = headerBarColors(),
+                    title = {
+                        if (modeSelector != null && uiState.query.isEmpty) {
+                            modeSelector()
+                        } else {
+                            Text(
+                                text = when {
+                                    !uiState.query.isEmpty -> uiState.query.expression.orEmpty()
+                                    else -> "发现"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        if (showBack) {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "返回",
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (onOpenHistory != null) {
+                            IconButton(onClick = onOpenHistory) {
+                                Icon(
+                                    imageVector = Icons.Filled.DateRange,
+                                    contentDescription = "浏览历史",
+                                    modifier = Modifier.size(Sizes.icon),
+                                )
+                            }
+                        }
+                        IconButton(onClick = { onOpenSearch?.invoke() ?: run { showAddTagDialog = true } }) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = "搜索标签",
+                                modifier = Modifier.size(Sizes.icon),
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { showFilterSheet = true }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.List,
+                                    contentDescription = "筛选",
+                                    modifier = Modifier.size(Sizes.icon),
+                                )
+                            }
+                            // Badge: how many filters are active, so the user can see the
+                            // feed is narrowed without opening the sheet.
+                            if (uiState.filter.activeCount > 0) {
+                                Surface(
+                                    shape = Radius.pillShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 6.dp, end = 6.dp),
+                                ) {
+                                    Text(
+                                        text = uiState.filter.activeCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+
+                // Part of the header, not of the content: it is navigation chrome for the
+                // feed, and it disappears with it, which is where most of the reclaimed
+                // space comes from when tags are active.
+                if (uiState.isFiltered) {
+                    ActiveFilterBar(
+                        query = uiState.query,
+                        filter = uiState.filter,
+                        onRemoveTag = viewModel::removeTag,
+                        onRemoveFilter = { viewModel.applyFilter(PostFilter.Default) },
+                        // Opens the same dialog the toolbar's search action does, so a tag
+                        // can be added to the current combination without leaving here.
+                        onAddTag = { showAddTagDialog = true },
+                    )
+                }
+            }
+
+            // Drawn last so it sits above the grid and the header. Anchored a fraction of
+            // the way down instead of on the bottom edge: the floating pager bar and the
+            // navigation bar both live down there, and the default position put the
+            // message underneath the page control.
+            MessageHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(MessageHostAlignment)
+                    .padding(top = messageTopPadding),
             )
         }
     }
+}
+
+/**
+ * One tile with its quick actions wired to both gestures.
+ *
+ * Extracted so the staggered and fixed-column grids cannot drift apart: they differ only in
+ * `fixedAspectRatio`, and duplicating ten parameters per branch is how one of them ends up
+ * silently missing a handler.
+ *
+ * The index is resolved from the post rather than passed in, so the caller does not scan
+ * the list once per composition of every visible tile.
+ */
+@Composable
+private fun GalleryTile(
+    post: Post,
+    /**
+     * Only the two per-tile flags are passed, not the whole [GalleryUiState].
+     *
+     * Handing the state object down meant every tile recomposed whenever anything in it
+     * changed — another page arriving, the error banner, the pager position — even though
+     * that tile's own inputs were untouched. Two booleans are stable, so a tile now skips
+     * recomposition unless its own flags actually flip.
+     */
+    isFavorite: Boolean,
+    downloadState: QuickDownloadState,
+    quality: ImageQuality,
+    onPostClick: (Post) -> Unit,
+    onToggleFavorite: (Post) -> Unit,
+    onDownload: (Post) -> Unit,
+    onFavoriteLongPress: () -> Unit,
+    onDownloadLongPress: () -> Unit,
+    fixedAspectRatio: Boolean = false,
+) {
+    PostCard(
+        post = post,
+        fixedAspectRatio = fixedAspectRatio,
+        quality = quality,
+        isFavorite = isFavorite,
+        downloadState = downloadState,
+        onToggleFavorite = { onToggleFavorite(post) },
+        onFavoriteLongPress = onFavoriteLongPress,
+        onDownload = { onDownload(post) },
+        onDownloadLongPress = onDownloadLongPress,
+        onClick = { onPostClick(post) },
+    )
 }
 
 /**
@@ -299,6 +623,26 @@ fun GalleryScreen(
     gridStyle: GridStyle,
     gridSpacing: Int,
     gridQuality: ImageQuality,
+    staggeredState: LazyStaggeredGridState,
+    gridState: LazyGridState,
+    /**
+     * Height of the system status bar, in pixels.
+     *
+     * Used by the caller to size the drop that keeps the list clear of the chrome; the grid
+     * itself needs no top inset of its own because its viewport is already clipped to the
+     * space below the header.
+     */
+    @Suppress("unused")
+    statusBarInsetPx: Int = 0,
+    /**
+     * Extra trailing scroll space, in dp, added while the header is hidden.
+     *
+     * Its whole job is to keep an upward scroll possible. A feed that exactly fills the
+     * screen has no scroll room at all, so nothing can bring the header back - and the
+     * downward pull that should do it is consumed by pull-to-refresh, which reloads the list
+     * and leaves the bar hidden. Reserving this space guarantees the escape gesture exists.
+     */
+    rescueSpaceDp: Dp = 0.dp,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
@@ -306,14 +650,62 @@ fun GalleryScreen(
     /** Quick actions from a tile; no-ops keep the grid usable on screens that omit them. */
     onToggleFavorite: (Post) -> Unit = {},
     onDownload: (Post) -> Unit = {},
+    onGridFavoriteInto: (Post, Long) -> Unit = { _, _ -> },
+    onGridCreateFolderAndFavorite: (Post, String) -> Unit = { _, _ -> },
+    onGridDownloadInto: (Post, Long) -> Unit = { _, _ -> },
+    onGridCreateCollectionAndDownload: (Post, String) -> Unit = { _, _ -> },
+    favoriteFolders: List<FavoriteFolder> = emptyList(),
+    downloadCollections: List<DownloadCollection> = emptyList(),
+    /** Pre-ticked row in the folder picker; the default bucket unless changed. */
+    favoriteCurrentFolderId: Long = FavoriteFolderEntity.DEFAULT_FOLDER_ID,
+    /** Pre-ticked row in the collection picker; mirrors the user's default. */
+    downloadCollectionId: Long = DownloadCollectionEntity.DEFAULT_COLLECTION_ID,
     modifier: Modifier = Modifier,
 ) {
     val gap = gridSpacing.dp
 
-    // Two state holders because the two layouts have different scroll models. Only the one
-    // matching the current style is active, and both are saved by their own Savers.
-    val staggeredState = rememberLazyStaggeredGridState()
-    val gridState = rememberLazyGridState()
+    // Long-press on a tile's heart or download button. Holds the post being filed so the
+    // sheet knows what it is acting on; null when closed.
+    var pendingFavorite by remember { mutableStateOf<Post?>(null) }
+    var pendingDownload by remember { mutableStateOf<Post?>(null) }
+
+    pendingFavorite?.let { post ->
+        FavoriteFolderPickerSheet(
+            folders = favoriteFolders,
+            currentFolderId = favoriteCurrentFolderId,
+            caption = "#${post.id}",
+            onDismiss = { pendingFavorite = null },
+            onPick = { folderId ->
+                onGridFavoriteInto(post, folderId)
+                pendingFavorite = null
+            },
+            onCreateAndPick = { name ->
+                onGridCreateFolderAndFavorite(post, name)
+                pendingFavorite = null
+            },
+        )
+    }
+
+    pendingDownload?.let { post ->
+        CollectionPickerSheet(
+            collections = downloadCollections,
+            selectedId = downloadCollectionId,
+            fileName = ImageDownloader.fileNameFor(post.id, post.fileExtension),
+            onDismiss = { pendingDownload = null },
+            onPick = { collectionId ->
+                onGridDownloadInto(post, collectionId)
+                pendingDownload = null
+            },
+            onCreateAndPick = { name ->
+                onGridCreateCollectionAndDownload(post, name)
+                pendingDownload = null
+            },
+        )
+    }
+
+    // Extra bottom room so the last row can be scrolled clear of the floating pager. The
+    // list still draws behind the bar - this is scroll padding, not a clipped window edge.
+    val pagerScrollInset = Sizes.pagerScrollInset
 
     val shouldLoadMore by remember(gridStyle) {
         derivedStateOf {
@@ -368,7 +760,17 @@ fun GalleryScreen(
                     columns = StaggeredGridCells.Fixed(2),
                     state = staggeredState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(gap),
+                    // The status bar plus the animated shift: together they are exactly the
+                    // height the list must clear at rest, and they shrink to nothing in the
+                    // immersive state.
+                    // No top inset: the viewport itself already starts below the header, so
+                    // padding here would reserve the same space twice.
+                    contentPadding = PaddingValues(
+                        start = gap,
+                        end = gap,
+                        top = 0.dp,
+                        bottom = gap + pagerScrollInset + rescueSpaceDp,
+                    ),
                     verticalItemSpacing = gap,
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
@@ -379,18 +781,18 @@ fun GalleryScreen(
                         key = { it.id },
                         contentType = { PostCardContentType },
                     ) { post ->
-                        PostCard(
+                        GalleryTile(
                             post = post,
-                            quality = gridQuality,
                             isFavorite = uiState.quickActions.isFavorite(post.id),
                             downloadState = uiState.quickActions.downloadState(post.id),
-                            onToggleFavorite = { onToggleFavorite(post) },
-                            onDownload = { onDownload(post) },
-                            // Resolved from the id at click time rather than captured
-                            // here: capturing the index would require a scan per
-                            // composition of every visible tile, and the click is rare
-                            // enough to afford one lookup.
-                            onClick = { onPostClick(uiState.posts, uiState.posts.indexOf(post)) },
+                            quality = gridQuality,
+                            onPostClick = { tapped ->
+                                onPostClick(uiState.posts, uiState.posts.indexOf(tapped))
+                            },
+                            onToggleFavorite = onToggleFavorite,
+                            onDownload = onDownload,
+                            onFavoriteLongPress = { pendingFavorite = post },
+                            onDownloadLongPress = { pendingDownload = post },
                         )
                     }
                     if (uiState.isLoadingMore || uiState.endReached) {
@@ -408,7 +810,12 @@ fun GalleryScreen(
                     },
                     state = gridState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(gap),
+                    contentPadding = PaddingValues(
+                        start = gap,
+                        end = gap,
+                        top = 0.dp,
+                        bottom = gap + pagerScrollInset + rescueSpaceDp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(gap),
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
@@ -417,15 +824,19 @@ fun GalleryScreen(
                         key = { it.id },
                         contentType = { PostCardContentType },
                     ) { post ->
-                        PostCard(
+                        GalleryTile(
                             post = post,
-                            fixedAspectRatio = true,
-                            quality = gridQuality,
                             isFavorite = uiState.quickActions.isFavorite(post.id),
                             downloadState = uiState.quickActions.downloadState(post.id),
-                            onToggleFavorite = { onToggleFavorite(post) },
-                            onDownload = { onDownload(post) },
-                            onClick = { onPostClick(uiState.posts, uiState.posts.indexOf(post)) },
+                            quality = gridQuality,
+                            fixedAspectRatio = true,
+                            onPostClick = { tapped ->
+                                onPostClick(uiState.posts, uiState.posts.indexOf(tapped))
+                            },
+                            onToggleFavorite = onToggleFavorite,
+                            onDownload = onDownload,
+                            onFavoriteLongPress = { pendingFavorite = post },
+                            onDownloadLongPress = { pendingDownload = post },
                         )
                     }
                     if (uiState.isLoadingMore || uiState.endReached) {

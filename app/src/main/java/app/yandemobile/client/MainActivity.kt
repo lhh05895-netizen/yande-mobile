@@ -31,6 +31,11 @@ class MainActivity : ComponentActivity() {
             ) {
                 YandeNavHost(
                     settings = settings,
+                    // The same instance that produced `settings`. Handing it down keeps
+                    // every screen reading and writing one source of truth; a screen that
+                    // called viewModel() again would get a second instance scoped to its
+                    // own back stack entry.
+                    themeViewModel = themeViewModel,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

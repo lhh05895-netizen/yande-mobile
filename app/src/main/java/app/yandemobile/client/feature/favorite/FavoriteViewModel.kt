@@ -7,17 +7,25 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.yandemobile.client.YandeApplication
 import app.yandemobile.client.core.data.FavoriteFolder
+import app.yandemobile.client.core.data.FavoriteDownloadGate
 import app.yandemobile.client.core.data.FavoriteRepository
+import app.yandemobile.client.core.data.DownloadCollection
+import app.yandemobile.client.core.data.DownloadCollectionRepository
 import app.yandemobile.client.core.data.DownloadRepository
 import app.yandemobile.client.core.data.GallerySession
+import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.feature.gallery.QuickActionState
+import app.yandemobile.client.ui.components.PagerUiState
+import app.yandemobile.client.ui.components.pageCountOf
+import app.yandemobile.client.ui.components.pageOfIndex
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -36,30 +44,42 @@ data class FavoriteUiState(
     val message: String? = null,
     /** Download flags for the grid's quick action. */
     val quickActions: QuickActionState = QuickActionState(),
+    /** Destinations offered by a long press on a tile's download button. */
+    val downloadCollections: List<DownloadCollection> = emptyList(),
+    /** Pre-ticked row in the collection picker. */
+    val downloadCollectionId: Long = 0L,
+    /** Folder a plain heart tap files into; starred in the folder strip. */
+    val defaultFolderId: Long = FavoriteFolderEntity.DEFAULT_FOLDER_ID,
 ) {
     /**
      * What the grid actually shows: the selected folder, then the search.
      *
+     * Computed once per state rather than in a getter. The screen reads this list several
+     * times per composition (the grid, the index map, the empty-state checks, the pager),
+     * so a getter meant re-running the same filter and tag scan four or five times on every
+     * recomposition — which is where a large collection spent its scroll budget.
+     *
      * Both filters run in memory. A user's collection fits comfortably in RAM, and pushing
      * either to SQL would mean re-querying on every keystroke and tab switch.
      */
-    val posts: List<Post>
-        get() {
-            val inFolder = if (selectedFolderId == FavoriteFolderEntity.DEFAULT_FOLDER_ID) {
-                allPosts
-            } else {
-                allPosts.filter { folderByPost[it.id] == selectedFolderId }
-            }
+    val posts: List<Post> = run {
+        val inFolder = if (selectedFolderId == FavoriteFolderEntity.DEFAULT_FOLDER_ID) {
+            allPosts
+        } else {
+            allPosts.filter { folderByPost[it.id] == selectedFolderId }
+        }
 
-            if (query.isBlank()) return inFolder
-
+        if (query.isBlank()) {
+            inFolder
+        } else {
             val needle = query.trim()
             // Search runs over the tags the favourite snapshot kept, which is what a user
             // types when looking for a saved image again.
-            return inFolder.filter { post ->
+            inFolder.filter { post ->
                 post.tags.any { it.contains(needle, ignoreCase = true) }
             }
         }
+    }
 
     val isEmpty: Boolean get() = allPosts.isEmpty() && !isLoading
 
@@ -70,6 +90,35 @@ data class FavoriteUiState(
     /** True when a search is active but nothing matched. */
     val isNoMatch: Boolean
         get() = query.isNotBlank() && posts.isEmpty() && allPosts.isNotEmpty()
+
+    /**
+     * Total pages the visible list occupies.
+     *
+     * Derived from the list itself - favourites live in Room, so there is no server page
+     * concept and no count to ask for. Rounds up, so a partial final page still counts as a
+     * page and can be jumped to.
+     */
+    val totalPages: Int get() = pageCountOf(posts.size)
+
+    /**
+     * Pager snapshot for the bar.
+     *
+     * @param visibleIndex first item currently on screen, which the screen supplies from
+     *   its grid state so the number tracks free scrolling instead of only changing when a
+     *   pager button is pressed.
+     */
+    fun pagerState(visibleIndex: Int): PagerUiState {
+        val page = pageOfIndex(visibleIndex)
+        return PagerUiState(
+            currentPage = page,
+            totalPages = totalPages,
+            hasPrevious = page > 1,
+            hasNext = page < totalPages,
+            // Favourites are entirely local, so everything is already loaded and the last
+            // page of the collection is the last page of the list.
+            lastLoadedPage = totalPages,
+        )
+    }
 }
 
 /**
@@ -81,8 +130,11 @@ data class FavoriteUiState(
  */
 class FavoriteViewModel(
     private val repository: FavoriteRepository,
+    private val gate: FavoriteDownloadGate,
     private val downloads: DownloadRepository,
     private val session: GallerySession,
+    private val settings: SettingsRepository,
+    private val collections: DownloadCollectionRepository,
 ) : ViewModel() {
 
     private val query = MutableStateFlow("")
@@ -110,6 +162,19 @@ class FavoriteViewModel(
         // Folded in as a separate combine because Kotlin's typed combine overloads stop at
         // five flows, and this is the sixth source.
         state.copy(quickActions = actions)
+    }.combine(collections.observeCollections()) { state, all ->
+        state.copy(downloadCollections = all)
+    }.combine(settings.favoriteFolder) { state, id ->
+        // Validated against the live list: a folder deleted on this screen leaves a
+        // dangling id behind, and the built-in bucket beats a destination that is gone.
+        val resolved = state.folders.firstOrNull { it.id == id }?.id
+            ?: FavoriteFolderEntity.DEFAULT_FOLDER_ID
+        state.copy(defaultFolderId = resolved)
+    }.combine(settings.downloadCollection) { state, id ->
+        // Validate against the live list, so a collection deleted elsewhere does not leave
+        // the picker ticking a row that no longer exists.
+        val resolved = state.downloadCollections.firstOrNull { it.id == id }?.id ?: 0L
+        state.copy(downloadCollectionId = resolved)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -145,9 +210,48 @@ class FavoriteViewModel(
         }
     }
 
-    /** Quick download from a favourite tile. */
+    /**
+     * Quick download from a favourite tile.
+     *
+     * Destination comes from settings at tap time so a change made elsewhere applies
+     * immediately, without this ViewModel caching a stale id.
+     */
     fun download(post: Post) {
-        viewModelScope.launch { downloads.enqueue(post) }
+        viewModelScope.launch { downloads.enqueue(post, settings.downloadCollection.first()) }
+    }
+
+    /** Quick download into an explicitly chosen collection, from the long-press picker. */
+    fun downloadInto(post: Post, collectionId: Long) {
+        viewModelScope.launch {
+            // Choosing here also sets the default for plain taps.
+            settings.setDownloadCollection(collectionId)
+            val accepted = downloads.enqueue(post, collectionId)
+            if (!accepted && downloads.isDownloaded(post.id)) {
+                // Already on disk: re-file rather than write a second copy.
+                downloads.moveToCollection(post.id, collectionId)
+            }
+        }
+    }
+
+    /** Creates a download collection and enqueues this post into it. */
+    fun createCollectionAndDownload(post: Post, name: String) {
+        viewModelScope.launch {
+            collections.createCollection(name).onSuccess { id ->
+                settings.setDownloadCollection(id)
+                val accepted = downloads.enqueue(post, id)
+                if (!accepted && downloads.isDownloaded(post.id)) {
+                    downloads.moveToCollection(post.id, id)
+                }
+            }
+        }
+    }
+
+    /** Makes [id] the folder a plain heart tap saves into. */
+    fun setDefaultFolder(id: Long) {
+        viewModelScope.launch {
+            settings.setFavoriteFolder(id)
+            message.value = "已设为默认收藏夹"
+        }
     }
 
     fun onQueryChange(value: String) {
@@ -161,11 +265,12 @@ class FavoriteViewModel(
     /**
      * Removes a favourite.
      *
-     * Uses the existing toggle rather than a dedicated delete: the repository already owns
-     * the insert/delete decision, and duplicating it here would let the two drift apart.
+     * Un-favouriting is always allowed, whatever the download state, so it goes straight to
+     * the gate's delete rather than through the toggle: the tile on this screen is a filled
+     * heart, and the gesture means "remove" without exception.
      */
     fun remove(post: Post) {
-        viewModelScope.launch { repository.toggle(post) }
+        viewModelScope.launch { gate.unfavorite(post) }
     }
 
     fun createFolder(name: String) {
@@ -235,8 +340,11 @@ class FavoriteViewModel(
                     as YandeApplication
                 FavoriteViewModel(
                     repository = app.container.favoriteRepository,
+                    gate = app.container.favoriteDownloadGate,
                     downloads = app.container.downloadRepository,
                     session = app.container.gallerySession,
+                    settings = app.container.settingsRepository,
+                    collections = app.container.downloadCollectionRepository,
                 )
             }
         }

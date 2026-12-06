@@ -167,6 +167,26 @@ class FavoriteRepository(
         }
     }
 
+    /**
+     * Writes a favourite without ever removing an existing one.
+     *
+     * The building block [FavoriteDownloadGate] uses: a save request must be idempotent, so
+     * a picker that re-files something already saved cannot un-favourite it. The existence
+     * check is skipped by the caller when it already knows, so this is the plain insert.
+     */
+    suspend fun insertIfAbsent(post: Post): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            if (!dao.isFavorite(post.id)) {
+                dao.insert(post.toFavoriteEntity(savedAt = System.currentTimeMillis()))
+            }
+        }
+    }
+
+    /** Deletes a favourite by id. Removing one is always allowed, whatever the download state. */
+    suspend fun remove(postId: Long): Result<Unit> = withContext(ioDispatcher) {
+        runCatching { dao.delete(postId) }
+    }
+
     suspend fun moveToFolder(postId: Long, folderId: Long): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {

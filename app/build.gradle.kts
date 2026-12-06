@@ -46,8 +46,10 @@ android {
         // tracked files. Android refuses to install an APK whose versionCode does not
         // exceed the installed one, so this must be incremented for every published
         // build; the in-app updater compares versionName, which is why both move together.
-        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10000
-        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.0.0"
+        // Current: 1.1.1. The patch bump carries no schema change (still version 8),
+        // so upgrading from 1.1.0 keeps every favourite and download row untouched.
+        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10101
+        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -117,6 +119,15 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// MigrationTestHelper reads the exported schema JSON at runtime, so the schemas directory
+// has to ship inside the instrumentation APK's assets. Without this the tests fail with
+// "Cannot find the schema file in the assets folder" rather than with a real migration bug.
+android {
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
+}
+
 // Coil 3.6.3 depends on org.jetbrains.compose 1.12.0, which in turn depends on
 // kotlin-stdlib 2.4.10. That metadata is newer than the Kotlin 2.2.10 compiler used
 // here and fails with "Class 'kotlin.Unit' was compiled with an incompatible version
@@ -171,4 +182,9 @@ dependencies {
     implementation(libs.slf4j.nop)
 
     testImplementation(libs.kotlinx.coroutines.test)
+
+    // MigrationTestHelper opens the exported 5.json, applies MIGRATION_5_6, and validates
+    // the result against 6.json. Runs on a device, so the shipped schema -- not a
+    // hand-written approximation of it -- is what gets tested.
+    androidTestImplementation(libs.androidx.room.testing)
 }

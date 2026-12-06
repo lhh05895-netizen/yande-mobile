@@ -6,8 +6,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
+import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Rating
 import kotlinx.coroutines.flow.Flow
@@ -148,6 +151,40 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val contentFilter: Flow<ContentFilter> = dataStore.data
         .map { ContentFilter.fromStorage(it[KEY_CONTENT_FILTER]) }
 
+    /**
+     * Collection a plain download tap files the image into.
+     *
+     * Stored as the id rather than the name so renaming a collection does not silently
+     * reset the preference. It is still validated at use time: a collection deleted on
+     * another screen leaves a dangling id here, and the caller falls back to the default.
+     */
+    val downloadCollection: Flow<Long> = dataStore.data
+        .map { it[KEY_DOWNLOAD_COLLECTION] ?: DownloadCollectionEntity.DEFAULT_COLLECTION_ID }
+
+    /**
+     * Folder a plain favourite tap files the post into.
+     *
+     * The twin of [downloadCollection]: both exist so a tap-shortcut has a remembered
+     * destination and the long-press picker is only needed when the user wants a *different*
+     * one. Defaults to the built-in bucket, which is where an unfiled favourite lives.
+     *
+     * Validated at use time rather than trusted: a folder deleted on the favourites screen
+     * leaves a dangling id here.
+     */
+    val favoriteFolder: Flow<Long> = dataStore.data
+        .map { it[KEY_FAVORITE_FOLDER] ?: FavoriteFolderEntity.DEFAULT_FOLDER_ID }
+
+    /**
+     * Whether a post may be both favourited and downloaded.
+     *
+     * Off by default, which is the original behaviour: the two features are independent
+     * lists and a post can be in both. Turning it on makes downloading win — see
+     * [app.yandemobile.client.core.data.FavoriteDownloadGate], which is the only place the
+     * rule is enforced.
+     */
+    val favoriteDownloadExclusive: Flow<Boolean> = dataStore.data
+        .map { it[KEY_FAVORITE_DOWNLOAD_EXCLUSIVE] ?: false }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { it[KEY_THEME_MODE] = mode.name }
     }
@@ -176,6 +213,18 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[KEY_CONTENT_FILTER] = filter.name }
     }
 
+    suspend fun setDownloadCollection(id: Long) {
+        dataStore.edit { it[KEY_DOWNLOAD_COLLECTION] = id }
+    }
+
+    suspend fun setFavoriteFolder(id: Long) {
+        dataStore.edit { it[KEY_FAVORITE_FOLDER] = id }
+    }
+
+    suspend fun setFavoriteDownloadExclusive(enabled: Boolean) {
+        dataStore.edit { it[KEY_FAVORITE_DOWNLOAD_EXCLUSIVE] = enabled }
+    }
+
     companion object {
         /**
          * Must match the name passed to [preferencesDataStore]. Creating two DataStore
@@ -193,6 +242,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_IMAGE_QUALITY = stringPreferencesKey("image_quality")
         private val KEY_GRID_QUALITY = stringPreferencesKey("grid_quality")
         private val KEY_CONTENT_FILTER = stringPreferencesKey("content_filter")
+        private val KEY_DOWNLOAD_COLLECTION = longPreferencesKey("download_collection")
+        private val KEY_FAVORITE_FOLDER = longPreferencesKey("favorite_folder")
+        private val KEY_FAVORITE_DOWNLOAD_EXCLUSIVE =
+            booleanPreferencesKey("favorite_download_exclusive")
         private val KEY_GRID_STYLE = stringPreferencesKey("grid_style")
         private val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
 

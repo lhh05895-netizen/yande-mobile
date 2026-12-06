@@ -6,10 +6,12 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import app.yandemobile.client.core.database.dao.DownloadCollectionDao
 import app.yandemobile.client.core.database.dao.DownloadDao
 import app.yandemobile.client.core.database.dao.FavoriteDao
 import app.yandemobile.client.core.database.dao.FavoriteFolderDao
 import app.yandemobile.client.core.database.dao.HistoryDao
+import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.database.entity.DownloadEntity
 import app.yandemobile.client.core.database.entity.FavoriteEntity
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
@@ -29,8 +31,9 @@ import java.io.File
         DownloadEntity::class,
         FavoriteFolderEntity::class,
         HistoryEntity::class,
+        DownloadCollectionEntity::class,
     ],
-    version = 5,
+    version = 8,
     exportSchema = true,
 )
 abstract class YandeDatabase : RoomDatabase() {
@@ -38,6 +41,8 @@ abstract class YandeDatabase : RoomDatabase() {
     abstract fun favoriteDao(): FavoriteDao
 
     abstract fun downloadDao(): DownloadDao
+
+    abstract fun downloadCollectionDao(): DownloadCollectionDao
 
     abstract fun favoriteFolderDao(): FavoriteFolderDao
 
@@ -161,13 +166,189 @@ abstract class YandeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds download collections and widens the downloads key to (postId, collectionId).
+         *
+         * SQLite cannot alter a primary key in place, so the table is rebuilt: create the new
+         * shape, copy every row, drop the old table, rename. The copy pins `collectionId` to
+         * 0, which is the virtual default collection — and the default collection's folder is
+         * `Pictures/Yande`, the album the app has always written to. Every image the user
+         * already downloaded therefore stays exactly where it was, and its row still resolves
+         * to it.
+         *
+         * The three indexes are recreated on the new table because `DROP TABLE` takes its
+         * indexes with it. Names must match what Room derives from the `@Entity(indices=...)`
+         * (`index_<table>_<columns>`), because the schema validator compares them against the
+         * exported 6.json and refuses to open the database when they differ.
+         *
+         * Progress on rows that were mid-flight is reset to 0 by the copy; their status is
+         * preserved, and `DownloadQueue.resumePending()` re-runs them on next start, so the
+         * only thing lost is a percentage that would have been recomputed anyway.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `download_collections` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `storageName` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_download_collections_storageName` " +
+                        "ON `download_collections` (`storageName`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `downloads_new` (
+                        `postId` INTEGER NOT NULL,
+                        `collectionId` INTEGER NOT NULL DEFAULT 0,
+                        `fileName` TEXT NOT NULL,
+                        `uri` TEXT NOT NULL,
+                        `previewUrl` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `width` INTEGER NOT NULL,
+                        `height` INTEGER NOT NULL,
+                        `savedAt` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL DEFAULT 'DONE',
+                        `progress` INTEGER NOT NULL DEFAULT 0,
+                        `errorMessage` TEXT,
+                        PRIMARY KEY(`postId`, `collectionId`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    INSERT INTO `downloads_new` (
+                        `postId`, `collectionId`, `fileName`, `uri`, `previewUrl`, `sourceUrl`,
+                        `width`, `height`, `savedAt`, `status`, `progress`, `errorMessage`
+                    )
+                    SELECT
+                        `postId`, 0, `fileName`, `uri`, `previewUrl`, `sourceUrl`,
+                        `width`, `height`, `savedAt`, `status`, `progress`, `errorMessage`
+                    FROM `downloads`
+                    """.trimIndent()
+                )
+
+                db.execSQL("DROP TABLE `downloads`")
+                db.execSQL("ALTER TABLE `downloads_new` RENAME TO `downloads`")
+
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_savedAt` ON `downloads` (`savedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_status` ON `downloads` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_collectionId` ON `downloads` (`collectionId`)")
+            }
+        }
+
+        /**
+         * Narrows the downloads key back to `postId`, leaving [DownloadEntity.collectionId]
+         * as a filing field.
+         *
+         * Version 6 let the same post live in several collections, each with its own file.
+         * That turned out to be the wrong model: a collection is a way to group what you
+         * already have, the same as a favourites folder, so a post is downloaded once and
+         * filed once.
+         *
+         * The table has to be rebuilt again because SQLite cannot change a primary key in
+         * place. Where a post has rows in more than one collection, one is kept: COMPLETE
+         * rows win over in-flight ones, then the most recent. Without that ordering the
+         * GROUP BY would keep an arbitrary row and could discard a finished download in
+         * favour of a queued duplicate of the same image.
+         *
+         * Files already on disk in the losing collections' folders are left alone. They are
+         * real pictures in the user's gallery; deleting them is not this migration's call.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `downloads_new` (
+                        `postId` INTEGER NOT NULL,
+                        `collectionId` INTEGER NOT NULL DEFAULT 0,
+                        `fileName` TEXT NOT NULL,
+                        `uri` TEXT NOT NULL,
+                        `previewUrl` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `width` INTEGER NOT NULL,
+                        `height` INTEGER NOT NULL,
+                        `savedAt` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL DEFAULT 'DONE',
+                        `progress` INTEGER NOT NULL DEFAULT 0,
+                        `errorMessage` TEXT,
+                        PRIMARY KEY(`postId`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    INSERT INTO `downloads_new` (
+                        `postId`, `collectionId`, `fileName`, `uri`, `previewUrl`, `sourceUrl`,
+                        `width`, `height`, `savedAt`, `status`, `progress`, `errorMessage`
+                    )
+                    SELECT
+                        `postId`, `collectionId`, `fileName`, `uri`, `previewUrl`, `sourceUrl`,
+                        `width`, `height`, `savedAt`, `status`, `progress`, `errorMessage`
+                    FROM `downloads`
+                    WHERE rowid IN (
+                        SELECT rowid FROM (
+                            SELECT
+                                rowid,
+                                ROW_NUMBER() OVER (
+                                    PARTITION BY `postId`
+                                    ORDER BY
+                                        CASE WHEN `status` = 'DONE' THEN 0 ELSE 1 END,
+                                        `savedAt` DESC
+                                ) AS `rank`
+                            FROM `downloads`
+                        ) WHERE `rank` = 1
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL("DROP TABLE `downloads`")
+                db.execSQL("ALTER TABLE `downloads_new` RENAME TO `downloads`")
+
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_savedAt` ON `downloads` (`savedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_status` ON `downloads` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_collectionId` ON `downloads` (`collectionId`)")
+            }
+        }
+
+        /**
+         * Lets a collection name a folder that already exists in the gallery.
+         *
+         * One nullable column, no default, no rewrite of any existing row: every collection
+         * that existed before this version keeps `folderPath = NULL`, which the entity reads
+         * as "derive the directory from the name" — the behaviour it already had. Nothing
+         * about where an existing download lives changes, so no file on disk is touched and
+         * no record needs backfilling.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `download_collections` ADD COLUMN `folderPath` TEXT")
+            }
+        }
+
         fun create(context: Context): YandeDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 YandeDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                )
                 // Deliberately no fallbackToDestructiveMigration: an app update must never
                 // trade a user's favourites for a clean schema. A missing migration is a
                 // bug to fix, not a case to paper over. [SafetyNetCallback] keeps a

@@ -1,6 +1,6 @@
 {
-  "version": "1.1.0",
-  "notes": "新增下载集合，收藏与下载界面统一；修复缓存显示不刷新和热门榜单无法滚动的问题。",
-  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.1.0/yande-mobile-1.1.0.apk",
-  "apkSize": 3416123
+  "version": "1.1.1",
+  "notes": "修复深色模式下顶部标题栏比周围更亮、形成一条色带的问题。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.1.1/yande-mobile-1.1.1.apk",
+  "apkSize": 3465295
 }

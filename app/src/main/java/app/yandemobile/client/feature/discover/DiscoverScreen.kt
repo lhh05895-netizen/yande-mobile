@@ -78,6 +78,13 @@ fun DiscoverScreen(
     onOpenHistory: () -> Unit,
     onTagSubmitted: (TagQuery, PostFilter) -> Unit,
     onPostClick: (List<Post>, Int, String) -> Unit,
+    /**
+     * True when the shell should show a pager under this feed.
+     *
+     * Only the "latest" branch forwards it: the popular lists are addressed by calendar
+     * period, not by page, so they deliberately publish no pager at all.
+     */
+    showPager: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var isPopular by rememberSaveable { mutableStateOf(false) }
@@ -96,6 +103,7 @@ fun DiscoverScreen(
             gridStyle = gridStyle,
             gridSpacing = gridSpacing,
             gridQuality = gridQuality,
+            showPager = showPager,
             onOpenSearch = onOpenSearch,
             onOpenHistory = onOpenHistory,
             onTagSubmitted = onTagSubmitted,

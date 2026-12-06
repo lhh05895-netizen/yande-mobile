@@ -101,11 +101,19 @@ fun ZoomableImage(
             .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
-        SubcomposeAsyncImage(
-            model = ImageRequest.Builder(context)
+        // Remembered on the url: this composable recomposes on every zoom/pan frame, and a
+        // rebuilt request object is a new cache key, so Coil re-decoded the full-size image
+        // continuously while a finger was down. That was the largest source of jank in the
+        // pager.
+        val request = remember(imageUrl) {
+            ImageRequest.Builder(context)
                 .data(imageUrl)
                 .crossfade(true)
-                .build(),
+                .build()
+        }
+
+        SubcomposeAsyncImage(
+            model = request,
             contentDescription = "post ${post.id}",
             contentScale = ContentScale.Fit,
             modifier = Modifier

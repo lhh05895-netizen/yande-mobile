@@ -22,3 +22,8 @@ local.properties
 # Build output and tool caches.
 build/
 .kotlin/
+
+# Scratch space used while verifying releases: pulled APKs, screen captures and copies of
+# a real device database. Never part of the source tree, and the database copy in
+# particular is a user's own data.
+.artifacts/

@@ -2,12 +2,15 @@ package app.yandemobile.client.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import app.yandemobile.client.core.data.ThemeMode
@@ -89,6 +92,21 @@ fun YandeTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
-        content = content,
-    )
+    ) {
+        // The theme paints the window background, and it is not decoration.
+        //
+        // Without a Surface here the window's own background shows through - which is the
+        // platform default, plain white, in both themes. That only became visible when the
+        // screens started drawing their top bars *over* the grid instead of above it: the
+        // strip the header vacated, and the margin a shifted list leaves behind, are not
+        // covered by any tile, so the raw window colour appeared as white bands above and
+        // between content. Painting it here fixes every screen at once, in the right colour
+        // for the current theme, instead of each screen patching its own corners.
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            content()
+        }
+    }
 }

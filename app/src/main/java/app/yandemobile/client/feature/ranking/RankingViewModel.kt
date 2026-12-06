@@ -7,8 +7,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.yandemobile.client.YandeApplication
 import app.yandemobile.client.core.data.ContentFilter
+import app.yandemobile.client.core.data.DownloadCollection
+import app.yandemobile.client.core.data.DownloadCollectionRepository
 import app.yandemobile.client.core.data.DownloadRepository
+import app.yandemobile.client.core.data.FavoriteDownloadGate
+import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.data.FavoriteRepository
+import app.yandemobile.client.core.data.FavoriteRequest
 import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.data.PostRepository
 import app.yandemobile.client.core.data.SettingsRepository
@@ -28,6 +33,14 @@ import kotlinx.coroutines.launch
 data class RankingUiState(
     val key: RankingKey = RankingKey.current(RankingPeriod.DAY),
     val posts: List<Post> = emptyList(),
+    /**
+     * How many entries this period returned but the content filter hid.
+     *
+     * Shown as a footer when non-zero. Without it a filtered month looks broken rather than
+     * filtered: the list ends after a handful of tiles with no explanation, and the missing
+     * entries are indistinguishable from a failed load.
+     */
+    val hiddenByFilter: Int = 0,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val isEmpty: Boolean = false,
@@ -35,6 +48,12 @@ data class RankingUiState(
     val hasLoaded: Boolean = false,
     /** Favourite and download flags for the grid's quick actions. */
     val quickActions: QuickActionState = QuickActionState(),
+    /** Destinations offered by a long press on a tile's heart. */
+    val favoriteFolders: List<FavoriteFolder> = emptyList(),
+    /** Destinations offered by a long press on a tile's download button. */
+    val downloadCollections: List<DownloadCollection> = emptyList(),
+    /** Pre-ticked row in the collection picker. */
+    val downloadCollectionId: Long = 0L,
 ) {
     val title: String get() = key.period.label
     val periodLabel: String get() = key.displayLabel()
@@ -58,7 +77,9 @@ class RankingViewModel(
     private val settings: SettingsRepository,
     private val session: GallerySession,
     private val favorites: FavoriteRepository,
+    private val favoriteGate: FavoriteDownloadGate,
     private val downloads: DownloadRepository,
+    private val collections: DownloadCollectionRepository,
     initialKey: RankingKey,
 ) : ViewModel() {
 
@@ -87,14 +108,99 @@ class RankingViewModel(
                 }
             }
         }
+
+        // Destinations for the two long-press pickers on a tile.
+        viewModelScope.launch {
+            favorites.observeFolders().collect { all ->
+                _uiState.update { it.copy(favoriteFolders = all) }
+            }
+        }
+        viewModelScope.launch {
+            collections.observeCollections().collect { all ->
+                _uiState.update { it.copy(downloadCollections = all) }
+            }
+        }
+        viewModelScope.launch {
+            settings.downloadCollection.collect { id ->
+                // Validated against the live list so a deleted collection does not leave the
+                // picker ticking a row that no longer exists.
+                val resolved = _uiState.value.downloadCollections
+                    .firstOrNull { it.id == id }?.id ?: 0L
+                _uiState.update { it.copy(downloadCollectionId = resolved) }
+            }
+        }
     }
 
     fun toggleFavorite(post: Post) {
-        viewModelScope.launch { favorites.toggle(post) }
+        viewModelScope.launch {
+            // A filled heart means remove, which the exclusive mode never blocks.
+            if (_uiState.value.quickActions.isFavorite(post.id)) {
+                favoriteGate.unfavorite(post)
+                return@launch
+            }
+            favoriteGate.favorite(post)
+        }
     }
 
+    /**
+     * Favourites the post into a specific folder.
+     *
+     * Idempotent rather than a toggle: the gesture means "file this here", and
+     * un-favouriting a post that happened to already be saved would undo the request.
+     */
+    fun favoriteInto(post: Post, folderId: Long) {
+        viewModelScope.launch {
+            // Choosing a folder here also makes it the default for plain taps.
+            settings.setFavoriteFolder(folderId)
+
+            if (!_uiState.value.quickActions.isFavorite(post.id)) {
+                if (favoriteGate.favorite(post) != FavoriteRequest.Saved) return@launch
+            }
+            favorites.moveToFolder(post.id, folderId)
+        }
+    }
+
+    fun createFolderAndFavorite(post: Post, name: String) {
+        viewModelScope.launch {
+            favorites.createFolder(name)
+                .onSuccess { folderId ->
+                    settings.setFavoriteFolder(folderId)
+                    if (!_uiState.value.quickActions.isFavorite(post.id)) {
+                        if (favoriteGate.favorite(post) != FavoriteRequest.Saved) return@onSuccess
+                    }
+                    favorites.moveToFolder(post.id, folderId)
+                }
+        }
+    }
+
+    /** Quick download; destination follows the default collection in settings. */
     fun download(post: Post) {
-        viewModelScope.launch { downloads.enqueue(post) }
+        viewModelScope.launch { downloads.enqueue(post, settings.downloadCollection.first()) }
+    }
+
+    /** Quick download into an explicitly chosen collection. */
+    fun downloadInto(post: Post, collectionId: Long) {
+        viewModelScope.launch {
+            // Choosing here also sets the default for plain taps.
+            settings.setDownloadCollection(collectionId)
+            val accepted = downloads.enqueue(post, collectionId)
+            if (!accepted && downloads.isDownloaded(post.id)) {
+                // Already on disk: re-file rather than write a second copy.
+                downloads.moveToCollection(post.id, collectionId)
+            }
+        }
+    }
+
+    fun createCollectionAndDownload(post: Post, name: String) {
+        viewModelScope.launch {
+            collections.createCollection(name).onSuccess { id ->
+                settings.setDownloadCollection(id)
+                val accepted = downloads.enqueue(post, id)
+                if (!accepted && downloads.isDownloaded(post.id)) {
+                    downloads.moveToCollection(post.id, id)
+                }
+            }
+        }
     }
 
     /** Switches the period kind, resetting to the current one of that kind. */
@@ -139,6 +245,11 @@ class RankingViewModel(
                 it.copy(
                     key = key,
                     posts = cached,
+                    // Restored with the list rather than reset. The count cannot be derived
+                    // from `cached` - the hidden entries are simply not in it - so it has to
+                    // travel alongside. Zeroing it here is what made the footer disappear
+                    // whenever a period was revisited from cache.
+                    hiddenByFilter = session.hiddenOf(key.galleryKey),
                     isLoading = false,
                     isEmpty = false,
                     hasLoaded = true,
@@ -152,6 +263,7 @@ class RankingViewModel(
             it.copy(
                 key = key,
                 posts = emptyList(),
+                hiddenByFilter = 0,
                 isLoading = true,
                 isEmpty = false,
                 errorMessage = null,
@@ -175,12 +287,13 @@ class RankingViewModel(
                     _uiState.update {
                         it.copy(
                             posts = posts,
+                            hiddenByFilter = raw.size - posts.size,
                             isLoading = false,
                             isEmpty = posts.isEmpty(),
                             hasLoaded = true,
                         )
                     }
-                    session.publish(key.galleryKey, posts)
+                    session.publish(key.galleryKey, posts, hidden = raw.size - posts.size)
                 }
                 .onFailure { error ->
                     if (_uiState.value.key != key) return@onFailure
@@ -205,7 +318,9 @@ class RankingViewModel(
                     settings = app.container.settingsRepository,
                     session = app.container.gallerySession,
                     favorites = app.container.favoriteRepository,
+                    favoriteGate = app.container.favoriteDownloadGate,
                     downloads = app.container.downloadRepository,
+                    collections = app.container.downloadCollectionRepository,
                     initialKey = initialKey,
                 )
             }

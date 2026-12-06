@@ -2,8 +2,10 @@ package app.yandemobile.client
 
 import android.content.Context
 import app.yandemobile.client.core.data.BlacklistRepository
+import app.yandemobile.client.core.data.DownloadCollectionRepository
 import app.yandemobile.client.core.data.DownloadQueue
 import app.yandemobile.client.core.data.DownloadRepository
+import app.yandemobile.client.core.data.FavoriteDownloadGate
 import app.yandemobile.client.core.data.FavoriteRepository
 import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.data.HistoryRepository
@@ -51,12 +53,32 @@ class AppContainer(private val appContext: Context) {
         )
     }
 
+    /**
+     * The mutual-exclusion rules between favourites and downloads.
+     *
+     * Every ViewModel that writes either list takes its favourites through this, so the
+     * "downloaded wins" invariant holds no matter which screen the user is on.
+     */
+    val favoriteDownloadGate: FavoriteDownloadGate by lazy {
+        FavoriteDownloadGate(
+            favorites = favoriteRepository,
+            favoriteDao = database.favoriteDao(),
+            downloadDao = database.downloadDao(),
+            settings = settingsRepository,
+        )
+    }
+
     val historyRepository: HistoryRepository by lazy {
         HistoryRepository(database.historyDao())
     }
 
     val imageDownloader: ImageDownloader by lazy {
         ImageDownloader(context = appContext, okHttpClient = { okHttpClient })
+    }
+
+    /** Buckets that decide which gallery album a download lands in. */
+    val downloadCollectionRepository: DownloadCollectionRepository by lazy {
+        DownloadCollectionRepository(database.downloadCollectionDao())
     }
 
     val downloadRepository: DownloadRepository by lazy {
@@ -76,8 +98,11 @@ class AppContainer(private val appContext: Context) {
         DownloadQueue(
             dao = database.downloadDao(),
             downloader = imageDownloader,
+            collections = downloadCollectionRepository,
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-        )
+            // Rule 2: a finished download drops the matching favourite. Passed as a lambda
+            // so the queue holds no reference back to the gate's dependencies beyond this.
+        ) { postId -> favoriteDownloadGate.afterDownloadSucceeded(postId) }
     }
 
     val settingsRepository: SettingsRepository by lazy {

@@ -28,10 +28,10 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -60,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,11 +73,17 @@ import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.model.TagQuery
+import app.yandemobile.client.core.util.ImageDownloader
+import app.yandemobile.client.feature.downloads.CollectionPickerSheet
+import app.yandemobile.client.feature.favorite.FavoriteFolderPickerSheet
 import app.yandemobile.client.core.util.PostSharing
 import app.yandemobile.client.core.util.copyTagToClipboard
 import app.yandemobile.client.feature.detail.components.ZoomableImage
 import app.yandemobile.client.ui.components.ErrorRetry
 import app.yandemobile.client.ui.components.LoadingBox
+import app.yandemobile.client.ui.components.MESSAGE_TOP_FRACTION
+import app.yandemobile.client.ui.components.MessageHost
+import app.yandemobile.client.ui.components.MessageHostAlignment
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
@@ -110,7 +118,10 @@ fun PostDetailRoute(
         onTagClick = { tag -> onTagClick(uiState.galleryQuery.plus(tag)) },
         onToggleFavorite = viewModel::toggleFavorite,
         onFavoriteInto = viewModel::favoriteInto,
+        onCreateFolderAndFavorite = viewModel::createFolderAndFavorite,
         onDownload = viewModel::downloadCurrent,
+        onDownloadInto = viewModel::downloadCurrentInto,
+        onCreateCollectionAndDownload = viewModel::createCollectionAndDownload,
         onMessageShown = viewModel::consumeMessage,
         onShare = { post -> PostSharing.share(context, post) },
         onOpenSource = { url -> PostSharing.openSource(context, url) },
@@ -131,7 +142,13 @@ fun PostDetailScreen(
     onTagClick: (String) -> Unit,
     onToggleFavorite: () -> Unit,
     onFavoriteInto: (Long) -> Unit = {},
+    /** Creates a favourites folder and files the current post into it. */
+    onCreateFolderAndFavorite: (String) -> Unit = {},
+    /** Plain tap: saves into the collection chosen in settings. */
     onDownload: () -> Unit,
+    /** Long press: saves into the collection picked from the sheet. */
+    onDownloadInto: (Long) -> Unit = {},
+    onCreateCollectionAndDownload: (String) -> Unit = {},
     onMessageShown: () -> Unit,
     onShare: (Post) -> Unit = {},
     onOpenSource: (String) -> Unit = {},
@@ -143,6 +160,9 @@ fun PostDetailScreen(
 
     // Folder picker, opened by long-pressing the heart. Null when closed.
     var folderPickerOpen by remember { mutableStateOf(false) }
+
+    // Collection picker, opened by long-pressing the download button.
+    var collectionPickerOpen by remember { mutableStateOf(false) }
 
     // Opens on the bare image: the picture is the reason the screen exists, and the panel
     // covers its lower edge. A tap reveals the panel.
@@ -156,14 +176,40 @@ fun PostDetailScreen(
     }
 
     if (folderPickerOpen) {
-        FolderPickerDialog(
+        FavoriteFolderPickerSheet(
             folders = uiState.folders,
             currentFolderId = uiState.favoriteFolderId,
+            caption = uiState.currentPost?.let { "#${it.id}" },
+            onDismiss = { folderPickerOpen = false },
             onPick = { folderId ->
                 onFavoriteInto(folderId)
                 folderPickerOpen = false
             },
-            onDismiss = { folderPickerOpen = false },
+            onCreateAndPick = { name ->
+                onCreateFolderAndFavorite(name)
+                folderPickerOpen = false
+            },
+        )
+    }
+
+    // Shares the same two-gesture contract as the heart beside it: tap saves immediately,
+    // hold chooses where. One control, no extra taps for the common case.
+    if (collectionPickerOpen) {
+        CollectionPickerSheet(
+            collections = uiState.downloadCollections,
+            selectedId = uiState.downloadCollectionId,
+            fileName = uiState.currentPost?.let { post ->
+                ImageDownloader.fileNameFor(post.id, post.fileExtension)
+            },
+            onDismiss = { collectionPickerOpen = false },
+            onPick = { collectionId ->
+                onDownloadInto(collectionId)
+                collectionPickerOpen = false
+            },
+            onCreateAndPick = { name ->
+                onCreateCollectionAndDownload(name)
+                collectionPickerOpen = false
+            },
         )
     }
 
@@ -200,6 +246,7 @@ fun PostDetailScreen(
                 quality = uiState.quality,
                 isFavorite = uiState.isFavorite,
                 isDownloading = uiState.isDownloading,
+        isDownloaded = uiState.isDownloaded,
                 onBack = onBack,
                 onToggleQuality = onToggleQuality,
                 onToggleFavorite = onToggleFavorite,
@@ -207,6 +254,9 @@ fun PostDetailScreen(
                 // behaviour, so saving without caring about folders stays a single tap.
                 onFavoriteLongPress = { if (uiState.folders.isNotEmpty()) folderPickerOpen = true },
                 onDownload = onDownload,
+                onDownloadLongPress = {
+                    if (uiState.downloadCollections.isNotEmpty()) collectionPickerOpen = true
+                },
                 onShare = { uiState.currentPost?.let(onShare) },
             )
         }
@@ -229,11 +279,19 @@ fun PostDetailScreen(
             )
         }
 
-        SnackbarHost(
+        // The message is drawn at the foot of the screen by default, but this screen fills
+        // the bottom with the meta panel and the pager chrome, so it is anchored a fraction
+        // of the way down instead - the same band the tab screens use.
+        val windowHeightDp = with(LocalDensity.current) {
+            LocalWindowInfo.current.containerSize.height.toDp()
+        }
+        MessageHost(
             hostState = snackbarHostState,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 120.dp),
+                .align(MessageHostAlignment)
+                .padding(
+                    top = (windowHeightDp * MESSAGE_TOP_FRACTION).coerceAtLeast(Spacing.xxl),
+                ),
         )
     }
 }
@@ -281,12 +339,16 @@ private fun DetailTopBar(
     quality: ImageQuality,
     isFavorite: Boolean,
     isDownloading: Boolean,
+    /** The file is already on disk; the button shows a tick instead of offering a re-download. */
+    isDownloaded: Boolean,
     onBack: () -> Unit,
     onToggleQuality: () -> Unit,
     onToggleFavorite: () -> Unit,
     /** Long press on the heart; opens the folder picker. */
     onFavoriteLongPress: () -> Unit,
     onDownload: () -> Unit,
+    /** Long press on the download button; opens the collection picker. */
+    onDownloadLongPress: () -> Unit,
     onShare: () -> Unit,
 ) {
     // Visibility is animated by the caller, which also gates the meta panel so the two move
@@ -347,19 +409,58 @@ private fun DetailTopBar(
                     )
                 }
 
-                IconButton(onClick = onDownload, enabled = post != null && !isDownloading) {
-                    if (isDownloading) {
-                        // Same slot, so the bar does not reflow while the file streams.
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White,
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_download),
-                            contentDescription = "下载原图",
-                        )
+                // Same two gestures as the heart: tap saves to the current collection,
+                // hold chooses which one. Kept symmetrical so the two actions beside each
+                // other do not behave differently for no reason.
+                Box(
+                    modifier = Modifier.combinedClickable(
+                        enabled = post != null && !isDownloading,
+                        onClick = onDownload,
+                        onLongClick = onDownloadLongPress,
+                    ),
+                ) {
+                    when {
+                        isDownloading -> {
+                            // Same slot, so the bar does not reflow while the file streams.
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .padding(Spacing.md)
+                                    .size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                            )
+                        }
+
+                        // Already on disk. A tick rather than another download glyph: the
+                        // file is there, and re-tapping is handled by the system (the album
+                        // refuses the duplicate), so the button should not invite it.
+                        // Deleting the record on the downloads screen puts this back to the
+                        // download arrow on its own, because the state is observed.
+                        isDownloaded -> {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "已下载",
+                                modifier = Modifier
+                                    .padding(Spacing.md)
+                                    .size(Sizes.icon),
+                                tint = LocalContentColor.current,
+                            )
+                        }
+
+                        else -> {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_download),
+                                contentDescription = "下载原图，长按选择下载集合",
+                                modifier = Modifier
+                                    .padding(Spacing.md)
+                                    .size(Sizes.icon),
+                                tint = if (post != null) {
+                                    LocalContentColor.current
+                                } else {
+                                    LocalContentColor.current.copy(alpha = 0.38f)
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -564,60 +665,6 @@ private const val MAX_VISIBLE_TAGS = 12
  * small enough that the image stays the dominant element.
  */
 private val PANEL_MAX_HEIGHT = 380.dp
-
-/**
- * Folder chooser shown on a long press of the heart.
- *
- * Lists real folders only. The built-in bucket is where a plain tap already saves, so
- * offering it here would give the same outcome two different-looking paths.
- */
-@Composable
-private fun FolderPickerDialog(
-    folders: List<FavoriteFolder>,
-    currentFolderId: Long,
-    onPick: (Long) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("保存到收藏夹") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                folders.forEach { folder ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPick(folder.id) }
-                            .padding(vertical = Spacing.sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (folder.id == currentFolderId) {
-                                "✓ ${folder.name}"
-                            } else {
-                                folder.name
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (folder.id == currentFolderId) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
-}
 
 /** Test tag for the uploader pill, so instrumentation can find it without matching text. */
 const val TAG_DETAIL_UPLOADER = "detail_uploader"

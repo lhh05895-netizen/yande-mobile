@@ -26,13 +26,32 @@ class GallerySession {
     private val _galleries = MutableStateFlow<Map<String, List<Post>>>(emptyMap())
     val galleries: StateFlow<Map<String, List<Post>>> = _galleries.asStateFlow()
 
+    /**
+     * How many entries were dropped by the content filter, per gallery key.
+     *
+     * Kept beside the posts rather than recomputed, because it cannot be recomputed: the
+     * filtered list no longer holds the entries that were removed. Losing it turned the
+     * "N entries hidden" footer off the moment a cached view was restored - stepping to a
+     * different ranking period and back made the notice vanish, which read as the filter
+     * having silently changed.
+     */
+    private val _hiddenCounts = mutableMapOf<String, Int>()
+
     /** Posts of one gallery, oldest snapshot first. Empty when nothing has loaded yet. */
     fun postsOf(key: String): List<Post> = _galleries.value[key].orEmpty()
 
+    /** How many entries the filter removed for [key]. Zero when never recorded. */
+    fun hiddenOf(key: String): Int = _hiddenCounts[key] ?: 0
+
     fun postAt(key: String, index: Int): Post? = _galleries.value[key]?.getOrNull(index)
 
-    fun publish(key: String, posts: List<Post>) {
+    fun publish(key: String, posts: List<Post>, hidden: Int = 0) {
         _galleries.value = _galleries.value + (key to posts)
+        if (hidden > 0) {
+            _hiddenCounts[key] = hidden
+        } else {
+            _hiddenCounts.remove(key)
+        }
     }
 
     /**
@@ -45,6 +64,7 @@ class GallerySession {
      */
     fun drop(key: String) {
         val current = _galleries.value
+        _hiddenCounts.remove(key)
         if (!current.containsKey(key)) return
         _galleries.value = current - key
     }

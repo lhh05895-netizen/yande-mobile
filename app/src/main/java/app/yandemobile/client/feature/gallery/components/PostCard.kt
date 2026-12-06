@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -63,7 +65,10 @@ private const val MAX_RATIO = 2.5f
  *   which is what the favourites screen wants — there, every tile is already a favourite.
  * @param downloadState what the download shortcut should show. Null hides it.
  * @param onToggleFavorite quick favourite action, independent of opening the post.
+ * @param onFavoriteLongPress long press on the heart; opens the folder picker.
  * @param onDownload quick download action, independent of opening the post.
+ * @param onDownloadLongPress long press on the download button; opens the collection
+ *   picker.
  */
 @Composable
 fun PostCard(
@@ -76,7 +81,9 @@ fun PostCard(
     isFavorite: Boolean? = null,
     downloadState: QuickDownloadState? = null,
     onToggleFavorite: (() -> Unit)? = null,
+    onFavoriteLongPress: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
+    onDownloadLongPress: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
@@ -89,7 +96,13 @@ fun PostCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            // Clipped to the card, not merely rounded. `clip` alone shapes the background and
+            // the image but does not stop a child from drawing *outside* the bounds - and the
+            // quick-action column is positioned from the top-right corner, so anything that
+            // pushed it upward escaped the tile and painted over the row above it. Bounding it
+            // here keeps every part of the tile inside its own cell.
             .clip(RoundedCornerShape(12.dp))
+            .clipToBounds()
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(
@@ -137,18 +150,24 @@ fun PostCard(
         // Quick actions sit in the top-right corner, stacked vertically so the two targets
         // never overlap each other on a narrow cell. They are drawn over the image rather
         // than in a strip below it, so the grid keeps its height.
+        //
+        // The column is sized to wrap, never to a fixed box. A hard `size(QUICK_ACTION_SIZE
+        // * 2)` looked right but was one gap short of holding two buttons: the overflow went
+        // *upward* out of the tile, and on the first row that landed in the status bar, where
+        // it appeared as a fragment of a button floating above the grid.
         if (isFavorite != null || downloadState != null) {
-            Box(
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(QUICK_ACTION_SIZE * 2),
+                    .padding(4.dp),
+                horizontalAlignment = Alignment.End,
             ) {
                 if (isFavorite != null && onToggleFavorite != null) {
                     QuickAction(
                         onClick = onToggleFavorite,
+                        onLongClick = onFavoriteLongPress,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
+                            .align(Alignment.End)
                             .testTag("card_favorite_${post.id}"),
                     ) {
                         Icon(
@@ -171,8 +190,9 @@ fun PostCard(
                 if (downloadState != null && onDownload != null) {
                     QuickAction(
                         onClick = onDownload,
+                        onLongClick = onDownloadLongPress,
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
+                            .align(Alignment.End)
                             .testTag("card_download_${post.id}"),
                     ) {
                         when (downloadState) {
@@ -225,11 +245,16 @@ enum class QuickDownloadState {
  * Deliberately 32dp: large enough to hit reliably on a ~500px-wide cell, small enough that
  * two of them plus padding do not cover a meaningful part of the artwork. The scrim behind
  * the glyph is what keeps it visible over both light and dark images.
+ *
+ * Tap and hold mirror the detail toolbar exactly — tap performs the action into the current
+ * default, hold chooses the destination. Without this the grid's shortcuts would be the
+ * only place in the app where the gesture did nothing.
  */
 @Composable
 private fun QuickAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Box(
@@ -237,7 +262,16 @@ private fun QuickAction(
             .size(QUICK_ACTION_SIZE)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.45f))
-            .clickable(onClick = onClick),
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                }
+            ),
         contentAlignment = Alignment.Center,
     ) {
         content()
@@ -264,3 +298,4 @@ private fun Badge(text: String, modifier: Modifier = Modifier) {
 
 private val QUICK_ACTION_SIZE = 32.dp
 private val QUICK_ACTION_ICON = 18.dp
+
