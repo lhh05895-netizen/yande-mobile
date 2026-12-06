@@ -27,3 +27,6 @@ build/
 # a real device database. Never part of the source tree, and the database copy in
 # particular is a user's own data.
 .artifacts/
+
+# IDE configuration is per-machine and should not be tracked
+/.idea/
