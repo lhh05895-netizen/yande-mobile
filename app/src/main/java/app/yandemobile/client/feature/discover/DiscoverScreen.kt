@@ -32,7 +32,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.data.GridStyle
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.model.PostFilter
@@ -108,8 +107,13 @@ fun DiscoverScreen(
             onOpenHistory = onOpenHistory,
             onTagSubmitted = onTagSubmitted,
             modeSelector = selector,
-            onPostClick = { posts, index ->
-                onPostClick(posts, index, GallerySession.FRONT_PAGE_KEY)
+            // `liveKey` rather than a constant: once a filter is applied the front page
+            // republishes under that filter expression, so its session entry is no longer
+            // keyed by FRONT_PAGE_KEY. Forcing the constant made the pager miss the entry
+            // and fall back to refetching page 1 - which is why a filtered feed always
+            // opened on its first page, whichever tile had been tapped.
+            onPostClick = { posts, index, liveKey ->
+                onPostClick(posts, index, liveKey)
             },
         )
 

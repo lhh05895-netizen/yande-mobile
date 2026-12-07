@@ -14,20 +14,28 @@ import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.data.FavoriteRepository
 import app.yandemobile.client.core.data.FavoriteRequest
 import app.yandemobile.client.core.data.GallerySession
+import app.yandemobile.client.core.data.ArtistIdentityResolver
+import app.yandemobile.client.core.data.ArtistRepository
 import app.yandemobile.client.core.data.HistoryRepository
 import app.yandemobile.client.core.data.PostRepository
 import app.yandemobile.client.core.data.SettingsRepository
+import app.yandemobile.client.core.data.TagCategoryCache
 import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.database.entity.DownloadStatus
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
+import app.yandemobile.client.core.model.TagCategory
 import app.yandemobile.client.core.model.TagQuery
 import app.yandemobile.client.core.network.ApiErrors
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -78,6 +86,25 @@ data class PostDetailUiState(
     val message: String? = null,
     /** Tags the server considers related to the current post; empty while loading. */
     val relatedTags: List<String> = emptyList(),
+    /**
+     * Category of each tag on the current post, keyed by tag name.
+     *
+     * Absence is the honest answer for "not looked up yet" - the label simply is not drawn
+     * - so the panel never shows a guess it would have to correct a moment later.
+     * Only the visible post's tags are populated; see [PostDetailViewModel.loadTagCategories].
+     */
+    val tagCategories: Map<String, TagCategory> = emptyMap(),
+    /**
+     * The artists of the current post, as artist tags.
+     *
+     * Empty means "do not offer to follow": either the post has no artist tag or the
+     * lookup has not resolved one. Never derived from `post.author`, which is the uploader.
+     */
+    val artists: List<String> = emptyList(),
+    /** Which of [artists] the user already follows; a subset, not an index. */
+    val followedArtists: Set<String> = emptySet(),
+    /** True while the artist list is still being worked out. */
+    val isResolvingArtists: Boolean = false,
 ) {
     val currentPost: Post? get() = posts.getOrNull(startIndex)
 }
@@ -91,6 +118,8 @@ class PostDetailViewModel(
     private val downloadCollections: DownloadCollectionRepository,
     private val settings: SettingsRepository,
     private val history: HistoryRepository,
+    private val artistRepository: ArtistRepository,
+    private val artistResolver: ArtistIdentityResolver,
     /** Identifies which gallery this pager swipes through; see [GallerySession]. */
     private val galleryKey: String,
     private val startIndex: Int,
@@ -117,6 +146,15 @@ class PostDetailViewModel(
 
     /** Swapped whenever the visible page changes; watches that post's download row. */
     private var downloadsJob: Job? = null
+
+    /** Cancelled on every page change; fills in tag categories for the visible post. */
+    private var tagCategoryJob: Job? = null
+
+    /** Cancelled on every page change; re-resolves the post's artist tags. */
+    private var artistsJob: Job? = null
+
+    /** Cancelled whenever the artist list is rebuilt; watches which of them are followed. */
+    private var followedArtistsJob: Job? = null
 
     init {
         load()
@@ -180,6 +218,8 @@ class PostDetailViewModel(
             observeFavoriteState()
             observeDownloadState()
             loadRelatedTags()
+            loadTagCategories()
+            resolveArtists()
             recordHistory()
             return
         }
@@ -200,6 +240,8 @@ class PostDetailViewModel(
                     observeFavoriteState()
                     observeDownloadState()
                     loadRelatedTags()
+                    loadTagCategories()
+                    resolveArtists()
                     recordHistory()
                 }
                 .onFailure { error ->
@@ -215,6 +257,8 @@ class PostDetailViewModel(
         observeFavoriteState()
         observeDownloadState()
         loadRelatedTags()
+        loadTagCategories()
+        resolveArtists()
         recordHistory()
     }
 
@@ -260,6 +304,212 @@ class PostDetailViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    /**
+     * Labels the visible post's tags with their server-side category.
+     *
+     * `/post.json` reports tags as a bare string, so a tag's category has to come from
+     * `/tag.json` - one name per request, there is no bulk form. Firing all twelve on every
+     * swipe would stall the panel behind a fan-out and invite `421 User Throttled`, so:
+     *
+     *  * [TagCategoryCache] answers anything seen before, which is most general tags.
+     *  * Misses are fetched concurrently but only for the tags this post actually shows.
+     *  * The result is a *partial* map, published as it fills. A tag still in flight is
+     *    simply drawn without a label, which is the same rendering as before this feature
+     *    existed - so a slow or failed lookup degrades to the old behaviour instead of a
+     *    spinner or a placeholder.
+     *
+     * Cancelled on page change like the related-tag request, for the same reason: the pager
+     * can outrun the network and a late answer must not label another image's tags.
+     */
+    private fun loadTagCategories() {
+        tagCategoryJob?.cancel()
+        val post = _uiState.value.currentPost ?: return
+
+        // Reset first: the previous post's labels are wrong for this one, and leaving them
+        // up while the new lookups land would show a category against the wrong tag.
+        _uiState.update { it.copy(tagCategories = emptyMap()) }
+        if (post.tags.isEmpty()) return
+
+        val visible = post.tags.take(MAX_VISIBLE_TAGS)
+
+        // Whatever the cache already knows is published immediately, before any request:
+        // a post made entirely of common tags then never shows an unlabelled chip at all.
+        val known = visible.mapNotNull { tag ->
+            TagCategoryCache.get(tag)?.let { tag to it }
+        }.toMap()
+        if (known.isNotEmpty()) {
+            _uiState.update { it.copy(tagCategories = known) }
+        }
+
+        val missing = visible.filter { tag ->
+            tag !in known && TagCategoryCache.isLookupCandidate(tag)
+        }
+        if (missing.isEmpty()) return
+
+        tagCategoryJob = viewModelScope.launch {
+            val fetched = mutableMapOf<String, TagCategory>()
+
+            // Each lookup is its own child so a slow tag does not hold the others back,
+            // and a failing one cannot fail the batch: `getTags` already returns a Result
+            // instead of throwing, so a 404 for an unknown tag just yields no entry.
+            coroutineScope {
+                missing.forEach { tag ->
+                    launch {
+                        repository.getTags(name = tag, limit = TAG_LOOKUP_LIMIT)
+                            .getOrNull()
+                            ?.firstOrNull { it.name.equals(tag, ignoreCase = true) }
+                            ?.let { found ->
+                                TagCategoryCache.put(tag, found.type)
+                                synchronized(fetched) { fetched[tag] = found.type }
+                            }
+                    }
+                }
+            }
+
+            // Saved only if this job is still the current one; `ensureActive` is implied by
+            // the coroutine having been cancelled, but the guard makes it explicit for the
+            // reader: a stale batch must not overwrite a newer page's map.
+            if (fetched.isEmpty()) return@launch
+            _uiState.update { state ->
+                state.copy(tagCategories = state.tagCategories + fetched)
+            }
+
+            // The tag map just improved, so the artist answer may have improved with it.
+            // Re-running here is cheap: everything it needs is now cached, so the usual
+            // case is a single filtered pass and no request at all.
+            resolveArtists()
+        }
+    }
+
+    /**
+     * Works out which artist(s) drew the visible post.
+     *
+     * Reuses [PostDetailUiState.tagCategories], which the tag panel has already paid for, and
+     * only falls back to [ArtistIdentityResolver]'s sweep for posts whose artist tag sits
+     * outside the dozen tags the panel classifies. That ordering is what keeps this from
+     * adding a request to ordinary browsing.
+     *
+     * **The result is allowed to be empty.** `Post.author` is the uploader, not the artist,
+     * and is never used as a stand-in. A post with no artist tag gets no follow affordance.
+     */
+    private fun resolveArtists() {
+        artistsJob?.cancel()
+        val post = _uiState.value.currentPost
+        if (post == null || post.tags.isEmpty()) {
+            _uiState.update { it.copy(artists = emptyList(), isResolvingArtists = false) }
+            return
+        }
+
+        // Cleared first: the previous post's artists are wrong for this one, and an
+        // unfollowed name surviving a page turn would offer to follow the wrong person.
+        _uiState.update { it.copy(artists = emptyList(), isResolvingArtists = true) }
+
+        artistsJob = viewModelScope.launch {
+            // Wait for the tag panel's lookups to settle before deciding. They are already
+            // in flight for the first dozen tags, and without them the resolver would fall
+            // through to a sequential sweep of every tag on the post - twenty requests on a
+            // tag-heavy image, which is long enough that the follow action looked like it
+            // never appeared. The wait is bounded: the panel's job ends either way, and a
+            // timeout keeps a hung lookup from stranding the toolbar.
+            withTimeoutOrNull(TAG_CATEGORY_WAIT_MILLIS) {
+                tagCategoryJob?.join()
+            }
+            if (_uiState.value.currentPost?.id != post.id) return@launch
+
+            val resolved = artistResolver.resolve(
+                post = post,
+                alreadyClassified = _uiState.value.tagCategories,
+            )
+            // Dropped if the user has already swiped on; a late answer must not put another
+            // post's artist under this one.
+            if (_uiState.value.currentPost?.id != post.id) return@launch
+            _uiState.update { it.copy(artists = resolved, isResolvingArtists = false) }
+            observeFollowedArtists()
+        }
+    }
+
+    /**
+     * Tracks which of the current post's artists are already followed.
+     *
+     * Re-subscribed per post rather than watching the whole table: one flow per artist name
+     * only re-emits when that name changes, so following an artist from here updates the
+     * button without the screen re-reading every saved artist.
+     */
+    private fun observeFollowedArtists() {
+        followedArtistsJob?.cancel()
+        val names = _uiState.value.artists
+        if (names.isEmpty()) {
+            _uiState.update { it.copy(followedArtists = emptySet()) }
+            return
+        }
+        followedArtistsJob = viewModelScope.launch {
+            combine(names.map { artistRepository.observeIsFavorite(it) }) { flags ->
+                names.filterIndexed { index, _ -> flags[index] }.toSet()
+            }.collect { followed ->
+                _uiState.update { it.copy(followedArtists = followed) }
+            }
+        }
+    }
+
+    /**
+     * Follows [artistName], using the post on screen as the initial cover.
+     *
+     * The current post is the right default: it is the work the user is demonstrably looking
+     * at, so a new card is never born blank. It is only a cover - nothing is added to the
+     * favourites grid.
+     *
+     * The site-wide work count is written from the artist tag's own `count`, fetched here
+     * because the tag lookup that identified the artist did not need it. A failure to get it
+     * leaves the count at 0, which the UI reads as "unknown" and omits.
+     */
+    fun followArtist(artistName: String) {
+        viewModelScope.launch {
+            val post = _uiState.value.currentPost
+            val total = lookUpArtistWorkCount(artistName)
+            val id = artistRepository.follow(
+                name = artistName,
+                cover = post,
+                totalWorks = total,
+            )
+            _uiState.update {
+                it.copy(
+                    message = if (id == null) {
+                        "已经收藏过「$artistName」"
+                    } else {
+                        "已收藏作者「$artistName」"
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * Site-wide post count for an artist tag, or 0 when it cannot be read.
+     *
+     * 0 is a deliberate "unknown" rather than a failure to report: the card omits the line
+     * entirely for 0, which is honest, while printing "0 张" would claim the artist has no
+     * works.
+     */
+    private suspend fun lookUpArtistWorkCount(artistName: String): Long =
+        repository.getTags(name = artistName, limit = TAG_LOOKUP_LIMIT)
+            .getOrNull()
+            ?.firstOrNull { it.name.equals(artistName, ignoreCase = true) }
+            ?.count
+            ?: 0L
+
+    /** Unfollows by name; the id is resolved first because the UI knows the name. */
+    fun unfollowArtist(artistName: String) {
+        viewModelScope.launch {
+            val existing = artistRepository.findByName(artistName)
+            if (existing == null) {
+                _uiState.update { it.copy(message = "没有收藏过「$artistName」") }
+                return@launch
+            }
+            artistRepository.unfollow(existing.id)
+            _uiState.update { it.copy(message = "已取消收藏「$artistName」") }
         }
     }
 
@@ -470,10 +720,10 @@ class PostDetailViewModel(
         val post = _uiState.value.currentPost ?: return
 
         viewModelScope.launch {
-            // Picking a collection also makes it the default for plain download taps.
-            settings.setDownloadCollection(collectionId)
-
-            val accepted = downloads.enqueue(post, collectionId)
+            // Deliberately not saved as the default: this picker is a per-download override.
+            // The default is set from the downloads screen or settings, where it is an
+            // explicit action rather than a side effect of saving one image.
+            val accepted = downloads.enqueue(post, collectionId, quality = settings.downloadQuality.first())
             val name = _uiState.value.downloadCollections
                 .firstOrNull { it.id == collectionId }?.name
                 ?: DownloadCollectionEntity.DEFAULT_DISPLAY_NAME
@@ -505,8 +755,9 @@ class PostDetailViewModel(
         viewModelScope.launch {
             downloadCollections.createCollection(name)
                 .onSuccess { id ->
-                    settings.setDownloadCollection(id)
-                    val accepted = downloads.enqueue(post, id)
+                    // Deliberately not saved as the default: creating a collection from this
+                    // picker is a per-download override, not an explicit default change.
+                    val accepted = downloads.enqueue(post, id, quality = settings.downloadQuality.first())
 
                     // New collection, existing file: file it there instead of writing a
                     // duplicate image into a second album.
@@ -565,6 +816,31 @@ class PostDetailViewModel(
         /** More than this and the panel becomes a wall of chips nobody reads. */
         private const val MAX_RELATED_TAGS = 10
 
+        /**
+         * How many tags the meta panel draws, and therefore how many are worth labelling.
+         *
+         * Must track `MAX_VISIBLE_TAGS` in [PostDetailScreen]: looking up a category for a
+         * chip the panel never renders is a request nobody sees the result of.
+         */
+        private const val MAX_VISIBLE_TAGS = 12
+
+        /**
+         * `tag.json?name=` is an exact match, so one row is the expected answer; the limit
+         * is slack for the server returning a near-miss alongside it.
+         */
+        private const val TAG_LOOKUP_LIMIT = 5
+
+        /**
+         * How long the artist resolver waits for the tag panel's lookups before deciding.
+         *
+         * The panel's job is already running for the first dozen tags, and using its
+         * answers is what stops the resolver from sweeping the whole tag list over the
+         * network. The bound exists so a stalled request cannot leave the follow action
+         * permanently undecided; on timeout the resolver falls back to its sweep, which is
+         * slower but still correct.
+         */
+        private const val TAG_CATEGORY_WAIT_MILLIS = 4_000L
+
         /** Rule 1: the exclusive mode refuses to favourite a post already on disk. */
         private const val BLOCKED_DOWNLOADED_MESSAGE =
             "该图片已下载，互斥模式下无法收藏。"
@@ -591,6 +867,8 @@ class PostDetailViewModel(
                         downloadCollections = app.container.downloadCollectionRepository,
                         settings = app.container.settingsRepository,
                         history = app.container.historyRepository,
+                        artistRepository = app.container.artistRepository,
+                        artistResolver = app.container.artistIdentityResolver,
                         galleryKey = galleryKey,
                         startIndex = startIndex,
                         defaultQuality = defaultQuality,

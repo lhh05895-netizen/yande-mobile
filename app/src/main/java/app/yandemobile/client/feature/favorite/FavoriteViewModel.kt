@@ -8,6 +8,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import app.yandemobile.client.YandeApplication
 import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.data.FavoriteDownloadGate
+import app.yandemobile.client.core.data.ArtistRepository
+import app.yandemobile.client.core.data.FavoriteArtist
 import app.yandemobile.client.core.data.FavoriteRepository
 import app.yandemobile.client.core.data.DownloadCollection
 import app.yandemobile.client.core.data.DownloadCollectionRepository
@@ -33,6 +35,10 @@ import kotlinx.coroutines.launch
 data class FavoriteUiState(
     /** Everything the user has favourited, newest first. */
     val allPosts: List<Post> = emptyList(),
+    /** Which tab is showing. Purely a view concern; neither list affects the other. */
+    val category: FavoriteCategory = FavoriteCategory.PICTURES,
+    /** Saved artists, newest first, each with its style notes attached. */
+    val artists: List<FavoriteArtist> = emptyList(),
     val folders: List<FavoriteFolder> = emptyList(),
     /** Selected folder; the default one is pre-selected. */
     val selectedFolderId: Long = FavoriteFolderEntity.DEFAULT_FOLDER_ID,
@@ -83,6 +89,17 @@ data class FavoriteUiState(
 
     val isEmpty: Boolean get() = allPosts.isEmpty() && !isLoading
 
+    /**
+     * Count shown on the artist tab.
+     *
+     * Held separately from [artists] so the tab label does not depend on the grid having
+     * been built yet - the two arrive from the same query but the tab renders immediately.
+     */
+    val artistCount: Int get() = artists.size
+
+    /** True when the artist side has nothing to show. */
+    val isArtistEmpty: Boolean get() = artists.isEmpty() && !isLoading
+
     /** True when the selected folder holds nothing but collections exist elsewhere. */
     val isFolderEmpty: Boolean
         get() = allPosts.isNotEmpty() && posts.isEmpty() && query.isBlank()
@@ -130,6 +147,7 @@ data class FavoriteUiState(
  */
 class FavoriteViewModel(
     private val repository: FavoriteRepository,
+    private val artists: ArtistRepository,
     private val gate: FavoriteDownloadGate,
     private val downloads: DownloadRepository,
     private val session: GallerySession,
@@ -141,6 +159,19 @@ class FavoriteViewModel(
     private val selectedFolder = MutableStateFlow(FavoriteFolderEntity.DEFAULT_FOLDER_ID)
     private val message = MutableStateFlow<String?>(null)
     private val quickActions = MutableStateFlow(QuickActionState())
+
+    /**
+     * Which tab is showing.
+     *
+     * A plain StateFlow rather than something inside the big combine: it changes only when
+     * the user taps a tab, and folding it into the flow graph would make every favourite
+     * emission rebuild the artist list's copy of the state as a side effect.
+     */
+    private val category = MutableStateFlow(FavoriteCategory.PICTURES)
+
+    fun selectCategory(next: FavoriteCategory) {
+        category.value = next
+    }
 
     val uiState: StateFlow<FavoriteUiState> = combine(
         repository.observeFolderedFavorites(),
@@ -162,6 +193,10 @@ class FavoriteViewModel(
         // Folded in as a separate combine because Kotlin's typed combine overloads stop at
         // five flows, and this is the sixth source.
         state.copy(quickActions = actions)
+    }.combine(artists.artists) { state, saved ->
+        state.copy(artists = saved)
+    }.combine(category) { state, current ->
+        state.copy(category = current)
     }.combine(collections.observeCollections()) { state, all ->
         state.copy(downloadCollections = all)
     }.combine(settings.favoriteFolder) { state, id ->
@@ -197,12 +232,15 @@ class FavoriteViewModel(
 
         // Download flags for the tile shortcut; favourite state is not needed because every
         // tile here is already a favourite.
+        //
+        // Flags only, not full rows: the queue writes progress ~20 times per file and a
+        // `SELECT *` re-emits the whole table each time. The projection omits progress, so
+        // those ticks produce an identical list and never reach this collector. See
+        // DownloadRepository.observeDownloadFlags for the query and QuickActionState for the
+        // reason the flags are cached on this screen at all.
         viewModelScope.launch {
-            downloads.observeDownloads().collect { rows ->
-                // Only republish when a flag actually changed. The downloads table has no
-                // cap and its flow re-emits the whole table, so an unconditional write here
-                // would recompose the grid on unrelated progress ticks.
-                val next = QuickActionState.downloadsOnly(rows)
+            downloads.observeDownloadFlags().collect { flags ->
+                val next = QuickActionState.downloadsOnly(flags)
                 if (next != quickActions.value) {
                     quickActions.value = next
                 }
@@ -217,15 +255,23 @@ class FavoriteViewModel(
      * immediately, without this ViewModel caching a stale id.
      */
     fun download(post: Post) {
-        viewModelScope.launch { downloads.enqueue(post, settings.downloadCollection.first()) }
+        viewModelScope.launch {
+            // Two separate reads rather than combine(): both settings are one-shot snapshots
+            // taken at tap time, and a combine() would add a suspension point that outlives
+            // the single frame this is meant to occupy.
+            val collectionId = settings.downloadCollection.first()
+            val quality = settings.downloadQuality.first()
+            downloads.enqueue(post, collectionId, quality = quality)
+        }
     }
 
     /** Quick download into an explicitly chosen collection, from the long-press picker. */
     fun downloadInto(post: Post, collectionId: Long) {
         viewModelScope.launch {
-            // Choosing here also sets the default for plain taps.
-            settings.setDownloadCollection(collectionId)
-            val accepted = downloads.enqueue(post, collectionId)
+            // Deliberately not saved as the default: this picker is a per-download override.
+            // The default is set from the favorites/downloads screen or settings, where it is
+            // an explicit action rather than a side effect of saving one post.
+            val accepted = downloads.enqueue(post, collectionId, quality = settings.downloadQuality.first())
             if (!accepted && downloads.isDownloaded(post.id)) {
                 // Already on disk: re-file rather than write a second copy.
                 downloads.moveToCollection(post.id, collectionId)
@@ -237,8 +283,9 @@ class FavoriteViewModel(
     fun createCollectionAndDownload(post: Post, name: String) {
         viewModelScope.launch {
             collections.createCollection(name).onSuccess { id ->
-                settings.setDownloadCollection(id)
-                val accepted = downloads.enqueue(post, id)
+                // Deliberately not saved as the default: creating a collection from this
+                // picker is a per-download override, not an explicit default change.
+                val accepted = downloads.enqueue(post, id, quality = settings.downloadQuality.first())
                 if (!accepted && downloads.isDownloaded(post.id)) {
                     downloads.moveToCollection(post.id, id)
                 }
@@ -340,6 +387,7 @@ class FavoriteViewModel(
                     as YandeApplication
                 FavoriteViewModel(
                     repository = app.container.favoriteRepository,
+                    artists = app.container.artistRepository,
                     gate = app.container.favoriteDownloadGate,
                     downloads = app.container.downloadRepository,
                     session = app.container.gallerySession,

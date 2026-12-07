@@ -13,11 +13,14 @@ import app.yandemobile.client.core.data.DownloadCollection
 import app.yandemobile.client.core.data.DownloadCollectionRepository
 import app.yandemobile.client.core.data.FavoriteDownloadGate
 import app.yandemobile.client.core.data.GridStyle
+import app.yandemobile.client.core.data.ImageCacheProfile
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.data.ThemeMode
 import app.yandemobile.client.core.database.DatabaseBackup
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.util.ImageCacheManager
+import app.yandemobile.client.core.util.ImageLoaderProvider
+import app.yandemobile.client.core.util.StorageUsageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,9 +46,32 @@ data class AppSettingsUiState(
     val imageQuality: ImageQuality = ImageQuality.SAMPLE,
     /** Quality used by the browsing grid. */
     val gridQuality: ImageQuality = ImageQuality.SAMPLE,
+    /** Which rendition a download saves; original unless the user chooses otherwise. */
+    val downloadQuality: ImageQuality = ImageQuality.ORIGINAL,
     /** Current image cache usage, refreshed on demand. */
     val cacheStats: ImageCacheManager.CacheStats = ImageCacheManager.CacheStats(0, 0),
     val isClearingCache: Boolean = false,
+    /** Disk ceiling the user selected for the image cache. */
+    val imageCacheProfile: ImageCacheProfile = ImageCacheProfile.DEFAULT,
+    /**
+     * How much the image cache actually got on this device.
+     *
+     * Differs from the profile's nominal value when the disk is nearly full and
+     * [ImageCacheProfile.resolveBytes] capped it. The settings row shows this figure only in
+     * that case, so what the user reads is what the cache enforces.
+     */
+    val imageCacheEffectiveBytes: Long = 0L,
+    /** Storage the app has actually spent: downloads plus the database. */
+    val storageUsage: StorageUsageManager.StorageUsage =
+        StorageUsageManager.StorageUsage(0, 0),
+    /**
+     * Which profile is waiting for the user to confirm it.
+     *
+     * Non-null only when the selection would claim more than half of the device's free
+     * space. The picker is shown but not applied, the same way the content filter gates a
+     * widening behind a dialog rather than writing it on a stray tap.
+     */
+    val pendingImageCacheProfile: ImageCacheProfile? = null,
     /** Tags excluded from every request; empty means no filtering. */
     val blockedTags: List<String> = emptyList(),
     /** True when a restorable database snapshot exists on disk. */
@@ -73,6 +99,8 @@ data class AppSettingsUiState(
 class ThemeViewModel(
     private val settings: SettingsRepository,
     private val cacheManager: ImageCacheManager,
+    private val imageLoaderProvider: ImageLoaderProvider,
+    private val storageUsageManager: StorageUsageManager,
     private val blacklist: BlacklistRepository,
     private val downloadCollections: DownloadCollectionRepository,
     private val favoriteDownloadGate: FavoriteDownloadGate,
@@ -81,6 +109,7 @@ class ThemeViewModel(
 
     private val cacheStats = MutableStateFlow(ImageCacheManager.CacheStats(0, 0))
     private val clearingCache = MutableStateFlow(false)
+    private val storageUsage = MutableStateFlow(StorageUsageManager.StorageUsage(0, 0))
     private val hasBackup = MutableStateFlow(DatabaseBackup.hasBackup(appContext))
 
     /**
@@ -110,10 +139,24 @@ class ThemeViewModel(
             state.copy(imageQuality = quality)
         }.combine(settings.gridQuality) { state, quality ->
             state.copy(gridQuality = quality)
+        }.combine(settings.downloadQuality) { state, quality ->
+            state.copy(downloadQuality = quality)
         }.combine(cacheStats) { state, stats ->
             state.copy(cacheStats = stats)
         }.combine(clearingCache) { state, clearing ->
             state.copy(isClearingCache = clearing)
+        }.combine(settings.imageCacheProfile) { state, profile ->
+            state.copy(
+                imageCacheProfile = profile,
+                // Resolved here rather than in the UI so the row, the picker and the loader
+                // all read the same number from the same place.
+                imageCacheEffectiveBytes = ImageCacheProfile.resolveBytes(
+                    profile,
+                    imageLoaderProvider.freeDiskBytes(),
+                ),
+            )
+        }.combine(storageUsage) { state, usage ->
+            state.copy(storageUsage = usage)
         }.combine(blacklist.observeBlocked) { state, blocked ->
             state.copy(blockedTags = blocked)
         }.combine(hasBackup) { state, backup ->
@@ -142,6 +185,7 @@ class ThemeViewModel(
 
     init {
         refreshCacheStats()
+        refreshStorageUsage()
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -170,6 +214,10 @@ class ThemeViewModel(
 
     fun setGridQuality(quality: ImageQuality) {
         viewModelScope.launch { settings.setGridQuality(quality) }
+    }
+
+    fun setDownloadQuality(quality: ImageQuality) {
+        viewModelScope.launch { settings.setDownloadQuality(quality) }
     }
 
     fun setDownloadCollection(id: Long) {
@@ -223,6 +271,49 @@ class ThemeViewModel(
         }
     }
 
+    /**
+     * Selects a disk budget for the image cache.
+     *
+     * One path, deliberately. An earlier draft held the choice back behind a confirmation
+     * when it would claim more than half the free space; that asked the user to arbitrate a
+     * number they had no way to judge. Instead the profile is a *maximum* which
+     * [ImageCacheProfile.resolveBytes] quietly caps on a full device, so there is nothing to
+     * confirm - and no way to pick a setting that fills the disk.
+     *
+     * The loader rebuild this triggers is what makes the change take effect: `DiskCache`
+     * cannot be resized in place, so [ImageLoaderProvider] replaces it. That runs after the
+     * picker has already closed, so the user sees no delay.
+     *
+     * The preference is written first: a process death between the write and the rebuild
+     * then still leaves the next start adopting the chosen profile.
+     */
+    fun setImageCacheProfile(profile: ImageCacheProfile) {
+        viewModelScope.launch {
+            settings.setImageCacheProfile(profile)
+
+            val free = imageLoaderProvider.freeDiskBytes()
+            imageLoaderProvider.applyDiskBudget(
+                ImageCacheProfile.resolveBytes(profile, free),
+            )
+
+            // Re-measured after the rebuild: the new disk cache reports its own ceiling, and
+            // shrinking will have evicted whatever no longer fits.
+            cacheStats.value = cacheManager.stats()
+        }
+    }
+
+    /**
+     * Recomputes how much storage the app is using.
+     *
+     * Separate from [refreshCacheStats] because the two answer different questions: cache is
+     * space that can be reclaimed, storage is space the user has spent. Both are refreshed
+     * on entering settings for the same reason - nothing changes them while the screen is
+     * visible, and measuring walks the filesystem.
+     */
+    fun refreshStorageUsage() {
+        viewModelScope.launch { storageUsage.value = storageUsageManager.measure() }
+    }
+
     fun blockTag(tag: String) {
         viewModelScope.launch { blacklist.add(tag) }
     }
@@ -270,6 +361,8 @@ class ThemeViewModel(
                 ThemeViewModel(
                     settings = app.container.settingsRepository,
                     cacheManager = app.container.imageCacheManager,
+                    imageLoaderProvider = app.container.imageLoaderProvider,
+                    storageUsageManager = app.container.storageUsageManager,
                     blacklist = app.container.blacklistRepository,
                     downloadCollections = app.container.downloadCollectionRepository,
                     favoriteDownloadGate = app.container.favoriteDownloadGate,

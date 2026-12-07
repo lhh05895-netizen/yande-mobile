@@ -1,5 +1,6 @@
 package app.yandemobile.client.feature.gallery
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
@@ -126,7 +127,16 @@ fun GalleryRoute(
     /** Which rendition grid tiles request; comes from the user's setting. */
     gridQuality: ImageQuality = ImageQuality.SAMPLE,
     showBack: Boolean = false,
-    onBack: () -> Unit = {},
+    /**
+     * What the back arrow does. Defaults to the platform back action.
+     *
+     * **Previously an empty lambda**, which turned the arrow into a dead control on any
+     * screen whose caller forgot to pass one - the pushed tag gallery did exactly that, so
+     * searching a tag and then tapping back did nothing at all. Falling back to the back
+     * dispatcher means a missed argument degrades to the behaviour the user expects rather
+     * than to a button that silently does nothing.
+     */
+    onBack: (() -> Unit)? = null,
     /** Opens the full-screen search screen; falls back to the inline dialog when null. */
     onOpenSearch: (() -> Unit)? = null,
     /** Opens browsing history; null hides the entry point. */
@@ -137,7 +147,15 @@ fun GalleryRoute(
      */
     modeSelector: (@Composable () -> Unit)? = null,
     onTagSubmitted: ((TagQuery, PostFilter) -> Unit)? = null,
-    onPostClick: (List<Post>, Int) -> Unit = { _, _ -> },
+    /**
+     * Opens the detail pager.
+     *
+     * The third argument is this gallery's **live** session key, not the one captured in
+     * the route when it was pushed. Filters can change while the gallery is open, and the
+     * session republishes under the new key; a stale key would send the pager to a
+     * different list than the tile the user tapped.
+     */
+    onPostClick: (List<Post>, Int, String) -> Unit = { _, _, _ -> },
     /** True for the bottom-bar roots, which keep the pager visible under the grid. */
     showPager: Boolean = false,
     viewModel: GalleryViewModel = viewModel(
@@ -150,6 +168,14 @@ fun GalleryRoute(
     // exact state, and the bar needs to read its position back to display the page.
     val staggeredState = rememberLazyStaggeredGridState()
     val gridState = rememberLazyGridState()
+
+    // What the back arrow falls back to when the caller passes no [onBack]. The dispatcher
+    // is the same thing the system back gesture would have done, so a missed argument now
+    // behaves like back instead of doing nothing.
+    val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val systemBack: () -> Unit = remember(backDispatcher) {
+        { backDispatcher?.onBackPressed() }
+    }
 
     // Plain remember, not rememberSaveable: a sheet that was open when the process was
     // killed should not re-open by itself on restore. Restoring an already-expanded
@@ -387,7 +413,14 @@ fun GalleryRoute(
                     onRefresh = viewModel::refresh,
                     onRetry = viewModel::retry,
                     onLoadMore = viewModel::loadMore,
-                    onPostClick = onPostClick,
+            // The live session key is resolved here rather than by the caller: this is the
+            // only place that knows which filters are applied right now. A key captured
+            // when the route was pushed would name the list from before the user's last
+            // filter change, and the pager would open on that older list at an index that
+            // belongs to the new one.
+            onPostClick = { posts, index ->
+                onPostClick(posts, index, viewModel.currentGalleryKey())
+            },
                     onToggleFavorite = viewModel::toggleFavorite,
                     onDownload = viewModel::download,
                     // Long-press targets for the two tile shortcuts; the grid opens the same
@@ -438,7 +471,7 @@ fun GalleryRoute(
                     },
                     navigationIcon = {
                         if (showBack) {
-                            IconButton(onClick = onBack) {
+                            IconButton(onClick = onBack ?: systemBack) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "返回",

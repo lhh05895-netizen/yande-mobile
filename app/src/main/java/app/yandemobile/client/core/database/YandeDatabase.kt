@@ -8,11 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.yandemobile.client.core.database.dao.DownloadCollectionDao
 import app.yandemobile.client.core.database.dao.DownloadDao
+import app.yandemobile.client.core.database.dao.FavoriteArtistDao
 import app.yandemobile.client.core.database.dao.FavoriteDao
 import app.yandemobile.client.core.database.dao.FavoriteFolderDao
 import app.yandemobile.client.core.database.dao.HistoryDao
+import app.yandemobile.client.core.database.entity.ArtistStyleTagEntity
 import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.database.entity.DownloadEntity
+import app.yandemobile.client.core.database.entity.FavoriteArtistEntity
 import app.yandemobile.client.core.database.entity.FavoriteEntity
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.database.entity.HistoryEntity
@@ -32,13 +35,17 @@ import java.io.File
         FavoriteFolderEntity::class,
         HistoryEntity::class,
         DownloadCollectionEntity::class,
+        FavoriteArtistEntity::class,
+        ArtistStyleTagEntity::class,
     ],
-    version = 8,
+    version = 10,
     exportSchema = true,
 )
 abstract class YandeDatabase : RoomDatabase() {
 
     abstract fun favoriteDao(): FavoriteDao
+
+    abstract fun favoriteArtistDao(): FavoriteArtistDao
 
     abstract fun downloadDao(): DownloadDao
 
@@ -334,6 +341,86 @@ abstract class YandeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the artist tables.
+         *
+         * Purely additive: two new tables, no existing table or column touched, so
+         * favourites, downloads, collections and history are all left byte-for-byte as they
+         * were. An existing install therefore upgrades with nothing to backfill.
+         *
+         * The index names must match what Room derives from `@Entity(indices = ...)` -
+         * `index_<table>_<columns joined by _>` - or the schema validator rejects the
+         * upgrade with a mismatch against the exported 9.json.
+         *
+         * `artist_style_tags` has no foreign key to `favorite_artists` by design; see that
+         * entity for why. Removal is handled in `FavoriteArtistDao.deleteWithTags`.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `favorite_artists` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `coverPostId` INTEGER,
+                        `coverPreviewUrl` TEXT NOT NULL,
+                        `coverSampleUrl` TEXT NOT NULL,
+                        `coverWidth` INTEGER NOT NULL,
+                        `coverHeight` INTEGER NOT NULL,
+                        `totalWorks` INTEGER NOT NULL,
+                        `savedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_favorite_artists_savedAt` " +
+                        "ON `favorite_artists` (`savedAt`)"
+                )
+                // UNIQUE, and it is load-bearing: it is what makes a second save of the
+                // same artist a no-op rather than a duplicate card.
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_favorite_artists_name` " +
+                        "ON `favorite_artists` (`name`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `artist_style_tags` (
+                        `artistId` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        PRIMARY KEY(`artistId`, `name`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_artist_style_tags_artistId` " +
+                        "ON `artist_style_tags` (`artistId`)"
+                )
+            }
+        }
+
+        /**
+         * Adds the two higher-resolution cover URLs.
+         *
+         * Purely additive, and every existing row gets an empty string for both. The cover
+         * then falls back to the sample it already has - see `FavoriteArtist.coverUrl` - so
+         * an artist saved before this version still draws, just without the option of a
+         * sharper rendition until next time its cover is set.
+         *
+         * Backfilling from the network is deliberately not attempted here: a migration that
+         * made requests would block the database open on a slow connection and could leave
+         * the upgrade half-applied.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `favorite_artists` ADD COLUMN `coverJpegUrl` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `favorite_artists` ADD COLUMN `coverOriginalUrl` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun create(context: Context): YandeDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -348,6 +435,8 @@ abstract class YandeDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
+                    MIGRATION_9_10,
                 )
                 // Deliberately no fallbackToDestructiveMigration: an app update must never
                 // trade a user's favourites for a clean schema. A missing migration is a

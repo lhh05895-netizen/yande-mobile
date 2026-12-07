@@ -11,9 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -24,18 +23,27 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +80,7 @@ import app.yandemobile.client.R
 import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
+import app.yandemobile.client.core.model.TagCategory
 import app.yandemobile.client.core.model.TagQuery
 import app.yandemobile.client.core.util.ImageDownloader
 import app.yandemobile.client.feature.downloads.CollectionPickerSheet
@@ -117,6 +126,8 @@ fun PostDetailRoute(
         onToggleQuality = viewModel::toggleQuality,
         onTagClick = { tag -> onTagClick(uiState.galleryQuery.plus(tag)) },
         onToggleFavorite = viewModel::toggleFavorite,
+        onFollowArtist = viewModel::followArtist,
+        onUnfollowArtist = viewModel::unfollowArtist,
         onFavoriteInto = viewModel::favoriteInto,
         onCreateFolderAndFavorite = viewModel::createFolderAndFavorite,
         onDownload = viewModel::downloadCurrent,
@@ -141,6 +152,10 @@ fun PostDetailScreen(
     onToggleQuality: () -> Unit,
     onTagClick: (String) -> Unit,
     onToggleFavorite: () -> Unit,
+    /** Follows the artist of the current post; the post becomes the artist's cover. */
+    onFollowArtist: (String) -> Unit = {},
+    /** Unfollows by artist tag name. */
+    onUnfollowArtist: (String) -> Unit = {},
     onFavoriteInto: (Long) -> Unit = {},
     /** Creates a favourites folder and files the current post into it. */
     onCreateFolderAndFavorite: (String) -> Unit = {},
@@ -258,6 +273,10 @@ fun PostDetailScreen(
                     if (uiState.downloadCollections.isNotEmpty()) collectionPickerOpen = true
                 },
                 onShare = { uiState.currentPost?.let(onShare) },
+                artists = uiState.artists,
+                followedArtists = uiState.followedArtists,
+                onFollowArtist = onFollowArtist,
+                onUnfollowArtist = onUnfollowArtist,
             )
         }
 
@@ -273,6 +292,11 @@ fun PostDetailScreen(
             PostMetaPanel(
                 post = uiState.currentPost,
                 relatedTags = uiState.relatedTags,
+                tagCategories = uiState.tagCategories,
+                artists = uiState.artists,
+                followedArtists = uiState.followedArtists,
+                onFollowArtist = onFollowArtist,
+                onUnfollowArtist = onUnfollowArtist,
                 onTagClick = onTagClick,
                 onOpenSource = onOpenSource,
                 onTagLongPress = onTagLongPress,
@@ -350,6 +374,11 @@ private fun DetailTopBar(
     /** Long press on the download button; opens the collection picker. */
     onDownloadLongPress: () -> Unit,
     onShare: () -> Unit,
+    /** Artist tags of the current post; empty hides the follow action entirely. */
+    artists: List<String> = emptyList(),
+    followedArtists: Set<String> = emptySet(),
+    onFollowArtist: (String) -> Unit = {},
+    onUnfollowArtist: (String) -> Unit = {},
 ) {
     // Visibility is animated by the caller, which also gates the meta panel so the two move
     // together.
@@ -377,6 +406,16 @@ private fun DetailTopBar(
                 }
             },
             actions = {
+                // Placed before the heart so the three save actions read in the order the
+                // user forms the intention: "this person", then "this picture", then
+                // "this file". Hidden entirely when no artist tag resolved.
+                ArtistFollowAction(
+                    artists = artists,
+                    followedArtists = followedArtists,
+                    onFollow = onFollowArtist,
+                    onUnfollow = onUnfollowArtist,
+                )
+
                 // Tap saves to the default bucket, hold chooses a folder. Two gestures on
                 // one control keeps the common case (just save it) free of extra taps
                 // while still making folders reachable from the place the user saves.
@@ -494,12 +533,29 @@ private fun DetailTopBar(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PostMetaPanel(
     post: Post?,
     onTagClick: (String) -> Unit,
     relatedTags: List<String>,
+    /**
+     * Category per tag name, for the tags whose category is either cached or already
+     * answered. Partial by design: a tag missing here is drawn exactly as it was before
+     * categories existed, so a slow lookup never costs the user a chip.
+     */
+    tagCategories: Map<String, TagCategory>,
+    /**
+     * Artist tags resolved for this post; empty when it has none, or none yet.
+     *
+     * Used by the toolbar's follow action, not drawn here - see the note above the tag
+     * groups for why it moved out of the panel.
+     */
+    @Suppress("UNUSED_PARAMETER") artists: List<String>,
+    /** Kept in the signature so callers stay uniform; the toolbar reads them. */
+    @Suppress("UNUSED_PARAMETER") followedArtists: Set<String>,
+    @Suppress("UNUSED_PARAMETER") onFollowArtist: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onUnfollowArtist: (String) -> Unit,
     onOpenSource: (String) -> Unit,
     onTagLongPress: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -563,21 +619,44 @@ private fun PostMetaPanel(
             }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-            // Tags can run long; cap the rows so the panel never covers the image.
-            maxLines = 3,
-        ) {
-            post.tags.take(MAX_VISIBLE_TAGS).forEach { tag ->
-                TagChip(
-                    text = tag,
-                    color = Color.White,
-                    onClick = { onTagClick(tag) },
-                    onLongClick = { onTagLongPress(tag) },
-                )
-            }
-        }
+        // Tags are laid out as a single scrollable line rather than a wrapping grid.
+        //
+        // Wrapping was tried first and it is the wrong shape for this data: yande.re tag
+        // names are wildly uneven - `dress` is 5 characters, `chaos_(punishing:_gray_raven)`
+        // is 31 - so a long tag took the whole width of its row and stranded a short one
+        // beside an ocean of empty space, then the 3-row cap cut off whatever came third.
+        // The result was three rows of ragged gaps showing six tags out of twelve.
+        //
+        // One row that scrolls horizontally gives every tag the same treatment: no row is
+        // wasted on a single long name, the panel's height is fixed regardless of what the
+        // post is tagged with, and all twelve are reachable by swiping instead of being
+        // silently dropped. The panel already caps its height, and a wrapping grid fought
+        // that cap for no benefit.
+        // Tags are grouped by category, most identifying first, with the general tags
+        // collected into one trailing row.
+        //
+        // Both earlier layouts were wrong for this data. A wrapping FlowRow wasted width:
+        // yande.re names run from `dress` to `chaos_(punishing:_gray_raven)`, so one long
+        // tag took its whole row, stranded a short one beside empty space, and the 3-row
+        // cap silently dropped whatever came third - six tags shown out of twelve. A single
+        // scrolling row fit everything but hid it: the row looked complete, and there was
+        // no way to tell that `角色`/`作品` sat off-screen to the left.
+        //
+        // Grouped by the question a reader actually has - who drew this, from what,
+        // of whom - in the order they would ask it, and each group is short enough to show
+        // without scrolling. Anything that did overflow stays reachable, because each row
+        // scrolls on its own.
+        //
+        // The follow-artist affordance deliberately does NOT live here. This panel has a
+        // fixed height budget and the rows below already overflow it on a tag-heavy post;
+        // an extra row at the top would push the artist tags themselves out of view. It is
+        // in the toolbar instead, beside the other save actions - see [ArtistFollowAction].
+        TagGroups(
+            post = post,
+            tagCategories = tagCategories,
+            onTagClick = onTagClick,
+            onTagLongPress = onTagLongPress,
+        )
 
         // Related tags come from tag/related.json and are a discovery shortcut: tapping one
         // narrows the gallery in a direction the user probably did not think of.
@@ -587,18 +666,113 @@ private fun PostMetaPanel(
                 color = Color.White.copy(alpha = 0.6f),
                 style = MaterialTheme.typography.labelSmall,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                maxLines = 2,
-            ) {
-                relatedTags.forEach { tag ->
+            // Related tags come from `tag/related.json`, which reports only a name and a
+            // score, so they carry no category here. Left unlabelled rather than looked up:
+            // labelling them would double the request fan-out for a row that exists to be a
+            // quick way out of this post.
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                items(items = relatedTags, key = { it }) { tag ->
                     TagChip(
                         text = tag,
                         color = MaterialTheme.colorScheme.primary,
+                        category = null,
                         onClick = { onTagClick(tag) },
                         onLongClick = { onTagLongPress(tag) },
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The post's tags, split into one labelled row per known category.
+ *
+ * Rows appear in the order a reader would ask the question - who drew it, from what, of
+ * whom - and only when that category actually has tags. A row is omitted entirely rather
+ * than shown empty: the great majority of posts have no `style` tag, and an empty labelled
+ * row would cost height to say nothing.
+ *
+ * Uncategorised tags - the general ones, plus anything still waiting on a lookup - share a
+ * final unlabelled row. That is where most tags live, so it stays last and scrolls
+ * horizontally rather than wrapping: it is a long list, and wrapping it would push the
+ * categories that matter off the top of the panel.
+ */
+@Composable
+private fun TagGroups(
+    post: Post,
+    tagCategories: Map<String, TagCategory>,
+    onTagClick: (String) -> Unit,
+    onTagLongPress: (String) -> Unit,
+) {
+    // Grouped in category order rather than in post order, and each group keeps the order
+    // the server sent, so the rows are stable across page turns.
+    val groups: List<Pair<TagCategory?, List<String>>> =
+        remember(post.tags, tagCategories) {
+            val visible = post.tags.take(MAX_VISIBLE_TAGS)
+            val known = visible.groupBy { tag: String -> tagCategories[tag] }
+
+            val labelled = TAG_GROUP_ORDER.mapNotNull { category: TagCategory ->
+                val tags = known[category].orEmpty()
+                if (tags.isEmpty()) null else category to tags
+            }
+
+            // Everything the server did not classify, including tags whose lookup is still
+            // in flight. Grouping them by absence rather than by `GENERAL` is deliberate:
+            // an unlabelled tag must not wait for the network to appear.
+            val rest = visible.filter { tag: String ->
+                tagCategories[tag].let { it == null || it == TagCategory.GENERAL }
+            }
+
+            if (rest.isEmpty()) {
+                labelled
+            } else {
+                labelled + Pair<TagCategory?, List<String>>(null, rest)
+            }
+        }
+
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        groups.forEach { (category, tags) ->
+            if (category == null) {
+                // The general row: a scrolling strip, because this is the one group that
+                // routinely holds more tags than fit on one line.
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    items(items = tags, key = { it }) { tag ->
+                        TagChip(
+                            text = tag,
+                            color = Color.White,
+                            category = null,
+                            onClick = { onTagClick(tag) },
+                            onLongClick = { onTagLongPress(tag) },
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    // A fixed-width gutter rather than a prefix inside every chip: the
+                    // label belongs to the group, not to each tag, and repeating it would
+                    // spend a third of the row width saying the same word three times.
+                    Text(
+                        text = category.label(),
+                        color = Color.White.copy(alpha = 0.55f),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.width(TAG_GROUP_LABEL_WIDTH),
+                        maxLines = 1,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        items(items = tags, key = { it }) { tag ->
+                            TagChip(
+                                text = tag,
+                                color = Color.White,
+                                category = category,
+                                onClick = { onTagClick(tag) },
+                                onLongClick = { onTagLongPress(tag) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -612,11 +786,113 @@ private fun PostMetaPanel(
  * rather than added as a separate button because the panel already covers the image and
  * adding a control per chip would make it taller still.
  */
+
+/**
+ * Toolbar action for following the post's artist.
+ *
+ * Renders nothing at all when [artists] is empty. That is the load-bearing rule of this
+ * feature: a post with no artist tag - or one whose tags have not resolved yet - gets no
+ * affordance, because the only alternative identity available (`post.author`) is the
+ * uploader and following them would be wrong in a way the user could not easily notice.
+ *
+ * Three states rather than two, because a post can carry several artists:
+ *
+ *  * **none followed** - outline icon; tapping follows the only artist, or opens a menu
+ *  * **all followed** - filled icon; tapping unfollows the only one, or opens a menu
+ *  * **some followed** - filled icon, since the user has acted on this post
+ *
+ * In the toolbar rather than the meta panel: the panel has a fixed height budget that a
+ * tag-heavy post already exhausts, and an extra row there would push the artist tags
+ * themselves out of view.
+ */
+@Composable
+private fun ArtistFollowAction(
+    artists: List<String>,
+    followedArtists: Set<String>,
+    onFollow: (String) -> Unit,
+    onUnfollow: (String) -> Unit,
+) {
+    if (artists.isEmpty()) return
+
+    var menuOpen by remember { mutableStateOf(false) }
+    val anyFollowed = artists.any { it in followedArtists }
+
+    Box {
+        IconButton(
+            onClick = {
+                if (artists.size == 1) {
+                    val only = artists.first()
+                    if (only in followedArtists) onUnfollow(only) else onFollow(only)
+                } else {
+                    // More than one artist is a collaboration; picking for the user would
+                    // be wrong half the time, so the menu shows both.
+                    menuOpen = true
+                }
+            },
+            modifier = Modifier.testTag(TAG_FOLLOW_ARTIST),
+        ) {
+            Icon(
+                // A person, not a heart. The heart beside it saves the *picture*, and the
+                // two sat next to each other with the same glyph - one save action reading
+                // as the other. `Person` is in `material-icons-core`; `PersonAdd` is not,
+                // so following and followed are distinguished by the fill and the tint
+                // rather than by swapping the glyph.
+                imageVector = Icons.Filled.Person,
+                contentDescription = if (anyFollowed) {
+                    "已收藏作者，点击取消"
+                } else {
+                    "收藏作者 ${artists.joinToString("、")}"
+                },
+                modifier = Modifier.size(Sizes.icon),
+                // Filled-in look while followed: solid accent when the artist is saved,
+                // muted outline colour when not. The same icon in two states, which is what
+                // makes "have I followed this person?" readable at a glance.
+                tint = if (anyFollowed) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    LocalContentColor.current.copy(alpha = 0.7f)
+                },
+            )
+        }
+
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            artists.forEach { artist ->
+                val isFollowed = artist in followedArtists
+                DropdownMenuItem(
+                    text = { Text(artist) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isFollowed) Icons.Filled.Check else Icons.Filled.Add,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        if (isFollowed) onUnfollow(artist) else onFollow(artist)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Test tag for the follow action, so instrumentation need not match on screen text. */
+const val TAG_FOLLOW_ARTIST = "detail_follow_artist"
+
+/**
+ * One tag, drawn as a chip.
+ *
+ * [category] is unused by the drawing code: the label moved to the group row beside it,
+ * where it is written once instead of once per tag. It stays in the signature because the
+ * chip is also the place a future per-tag marker would live, and because callers pass it
+ * while debugging which group a tag landed in.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TagChip(
     text: String,
     color: Color,
+    @Suppress("UNUSED_PARAMETER") category: TagCategory?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -634,9 +910,27 @@ private fun TagChip(
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = color,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            maxLines = 1,
+            // Ellipsised rather than allowed to run: yande.re has tags long enough to fill
+            // the whole row (`chaos_(punishing:_gray_raven)` is 31 characters), and one
+            // oversized chip would push every other tag off screen. Short tags - which are
+            // most of them - are unaffected because the ceiling is generous.
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = CHIP_MAX_WIDTH)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
+}
+
+/** The word shown in the gutter beside a category's row. */
+private fun TagCategory.label(): String = when (this) {
+    TagCategory.ARTIST -> "画师"
+    TagCategory.COPYRIGHT -> "作品"
+    TagCategory.CHARACTER -> "角色"
+    TagCategory.STYLE -> "画风"
+    TagCategory.GENERAL -> "普通"
+    TagCategory.UNKNOWN -> "其他"
 }
 
 @Composable
@@ -657,6 +951,40 @@ private fun formatUploadDate(epochSeconds: Long): String {
 }
 
 private const val MAX_VISIBLE_TAGS = 12
+
+/**
+ * The order labelled rows appear in, most identifying first.
+ *
+ * `style` is last because it is rare and, when present, is the least of what a reader wants
+ * to know. `general` and `unknown` are absent by design: they share the single unlabelled
+ * trailing row instead of getting a labelled one each.
+ */
+private val TAG_GROUP_ORDER = listOf(
+    TagCategory.ARTIST,
+    TagCategory.COPYRIGHT,
+    TagCategory.CHARACTER,
+    TagCategory.STYLE,
+)
+
+/**
+ * Width reserved for the gutter label beside each category row.
+ *
+ * Fixed rather than intrinsic so every row's chips start at the same x. Without it the
+ * two-character and three-character labels (`画师` / `作品`) would offset their rows by a
+ * few pixels from each other, which reads as misalignment down the column.
+ */
+private val TAG_GROUP_LABEL_WIDTH = 32.dp
+
+/**
+ * Ceiling on how wide a single tag pill may grow.
+ *
+ * yande.re's longest names - `chaos_(punishing:_gray_raven)`, `sin_(kakegurui)/kakure_ryou`
+ * - are long enough that one pill could span the whole strip, leaving no hint that the row
+ * scrolls and no sight of any neighbouring tag. About 70% of the screen width keeps such a
+ * name identifiable while still showing the next chip, which is what tells the user the row
+ * is scrollable at all.
+ */
+private val CHIP_MAX_WIDTH = 260.dp
 
 /**
  * Ceiling for the meta panel.

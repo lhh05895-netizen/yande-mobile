@@ -329,9 +329,11 @@ fun RankingScreen(
                                 )
                                 RankBadge(
                                     rank = index + 1,
-                                    // Bottom-start: the top-right corner belongs to the
-                                    // quick actions, and the score badge already sits
-                                    // bottom-right.
+                                    // Bottom-start, the corner PostCard leaves bare: the
+                                    // quick actions own the top-right, and since the score
+                                    // badge was dropped there is nothing to collide with
+                                    // bottom-right either - but keeping to the start side
+                                    // keeps the rank clear of the thumb's travel path.
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
                                         .padding(6.dp),

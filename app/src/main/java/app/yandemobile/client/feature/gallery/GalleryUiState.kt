@@ -19,7 +19,7 @@ import app.yandemobile.client.ui.components.pageOfIndex
 data class GalleryUiState(
     /** Search terms. Empty means the front page with no tag filter. */
     val query: TagQuery = TagQuery(),
-    /** Global modifiers (orientation, score, time window, sort). */
+    /** Global modifiers (time window, sort). */
     val filter: PostFilter = PostFilter.Default,
     val posts: List<Post> = emptyList(),
     val isInitialLoading: Boolean = false,

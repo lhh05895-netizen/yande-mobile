@@ -143,6 +143,24 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         }
 
     /**
+     * Which rendition a download actually saves.
+     *
+     * Kept separate from [gridQuality] and [imageQuality] because it answers a different
+     * question: those two trade bytes for how something *looks on screen*, while this one
+     * decides what ends up on the user's disk for good. Downloading is also irreversible in
+     * a way browsing is not - a soft file is a wasted download, and a huge one is wasted
+     * storage.
+     *
+     * `ORIGINAL` stays the default so the choice is not silently changed for anyone who
+     * already relies on getting the untouched file.
+     */
+    val downloadQuality: Flow<ImageQuality> = dataStore.data
+        .map { prefs ->
+            val raw = prefs[KEY_DOWNLOAD_QUALITY]
+            ImageQuality.entries.firstOrNull { it.name == raw } ?: ImageQuality.ORIGINAL
+        }
+
+    /**
      * Which ratings may be requested.
      *
      * Defaults to safe-only. The two broader modes are opt-in because they change what the
@@ -185,6 +203,17 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val favoriteDownloadExclusive: Flow<Boolean> = dataStore.data
         .map { it[KEY_FAVORITE_DOWNLOAD_EXCLUSIVE] ?: false }
 
+    /**
+     * How much disk the image cache may occupy.
+     *
+     * A preference rather than a constant because the right answer depends on the device
+     * and on how the user browses: someone who opens the app twice a day wants the cache to
+     * keep their last session warm, someone on a 32 GB phone would rather have the space
+     * back.
+     */
+    val imageCacheProfile: Flow<ImageCacheProfile> = dataStore.data
+        .map { ImageCacheProfile.fromStorage(it[KEY_IMAGE_CACHE_PROFILE]) }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { it[KEY_THEME_MODE] = mode.name }
     }
@@ -209,6 +238,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[KEY_GRID_QUALITY] = quality.name }
     }
 
+    suspend fun setDownloadQuality(quality: ImageQuality) {
+        dataStore.edit { it[KEY_DOWNLOAD_QUALITY] = quality.name }
+    }
+
     suspend fun setContentFilter(filter: ContentFilter) {
         dataStore.edit { it[KEY_CONTENT_FILTER] = filter.name }
     }
@@ -223,6 +256,10 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setFavoriteDownloadExclusive(enabled: Boolean) {
         dataStore.edit { it[KEY_FAVORITE_DOWNLOAD_EXCLUSIVE] = enabled }
+    }
+
+    suspend fun setImageCacheProfile(profile: ImageCacheProfile) {
+        dataStore.edit { it[KEY_IMAGE_CACHE_PROFILE] = profile.name }
     }
 
     companion object {
@@ -241,6 +278,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         private val KEY_IMAGE_QUALITY = stringPreferencesKey("image_quality")
         private val KEY_GRID_QUALITY = stringPreferencesKey("grid_quality")
+    private val KEY_DOWNLOAD_QUALITY = stringPreferencesKey("download_quality")
         private val KEY_CONTENT_FILTER = stringPreferencesKey("content_filter")
         private val KEY_DOWNLOAD_COLLECTION = longPreferencesKey("download_collection")
         private val KEY_FAVORITE_FOLDER = longPreferencesKey("favorite_folder")
@@ -248,6 +286,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             booleanPreferencesKey("favorite_download_exclusive")
         private val KEY_GRID_STYLE = stringPreferencesKey("grid_style")
         private val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
+        private val KEY_IMAGE_CACHE_PROFILE = stringPreferencesKey("image_cache_profile")
 
         /** Uses the singleton DataStore, so calling this twice is safe. */
         fun create(context: Context): SettingsRepository =

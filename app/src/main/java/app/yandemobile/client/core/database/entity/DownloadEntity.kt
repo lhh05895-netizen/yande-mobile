@@ -96,3 +96,24 @@ data class DownloadEntity(
  * stored on the row if the user re-files the download while it is still running.
  */
 data class DownloadKey(val postId: Long, val collectionId: Long)
+
+/**
+ * The two columns a grid's quick-action badge needs, and nothing else.
+ *
+ * Room can project a subset of a table into a plain data class as long as the property
+ * names match the selected columns. This exists so the four browsing grids can observe
+ * "is it downloaded / still running" without reading the whole row - see
+ * [app.yandemobile.client.core.database.dao.DownloadDao.observeFlags]. `progress` is
+ * deliberately absent: it changes roughly twenty times per file, and including it would
+ * defeat the whole point.
+ *
+ * [status] is the raw stored string rather than [DownloadStatus] because that is what the
+ * column holds; [downloadStatus] converts it the same way [DownloadEntity] does, so both
+ * agree on what an unrecognised value means.
+ */
+data class DownloadFlag(
+    val postId: Long,
+    val status: String,
+) {
+    val downloadStatus: DownloadStatus get() = DownloadStatus.fromStorage(status)
+}

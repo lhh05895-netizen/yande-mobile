@@ -37,12 +37,14 @@ import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.model.PostFilter
 import app.yandemobile.client.core.model.TagQuery
 import app.yandemobile.client.feature.detail.PostDetailRoute
+import app.yandemobile.client.feature.artist.ArtistDetailRoute
 import app.yandemobile.client.feature.discover.DiscoverScreen
 import app.yandemobile.client.feature.downloads.DownloadsRoute
 import app.yandemobile.client.feature.favorite.FavoriteRoute
 import app.yandemobile.client.feature.favorite.FavoriteViewModel
 import app.yandemobile.client.feature.gallery.GalleryRoute
 import app.yandemobile.client.feature.history.HistoryRoute
+import app.yandemobile.client.feature.history.HistoryViewModel
 import app.yandemobile.client.feature.settings.SettingsRoute
 import app.yandemobile.client.feature.search.SearchRoute
 import app.yandemobile.client.feature.update.UpdateDialog
@@ -273,12 +275,23 @@ fun YandeNavHost(
                             gridSpacing = settings.gridSpacing,
                             gridQuality = settings.gridQuality,
                             showBack = true,
+                            // Required, not optional: without it the pushed gallery drew a
+                            // back arrow that called the default empty lambda, so tapping
+                            // it did nothing at all. Arriving here from the search screen
+                            // made that especially visible - the arrow was the only way
+                            // out, and it was dead.
+                            onBack = { navController.popBackStack() },
                             showPager = true,
-                            onPostClick = { _, index ->
+                            onPostClick = { _, index, liveKey ->
+                                // `liveKey`, not `destination.filterKey`: the filter sheet can
+                                // change the query while this gallery is open, and the session
+                                // republishes under the new expression. The route's copy is
+                                // frozen at push time, so using it opened the detail pager on
+                                // the pre-filter list at an index from the post-filter one.
                                 navController.navigate(
                                     PostDetailDestination(
                                         startIndex = index,
-                                        galleryKey = destination.filterKey.ifBlank { query.key },
+                                        galleryKey = liveKey.ifBlank { query.key },
                                     )
                                 )
                             },
@@ -311,6 +324,37 @@ fun YandeNavHost(
                                     )
                                 )
                             },
+                            onArtistClick = { artist ->
+                                // Both id and name are passed: the id addresses the local
+                                // record, the name is the works query, and the screen can
+                                // start fetching before the row has loaded.
+                                navController.navigate(
+                                    ArtistDetailDestination(
+                                        artistId = artist.id,
+                                        artistName = artist.name,
+                                    )
+                                )
+                            },
+                        )
+                    }
+
+                    composable<ArtistDetailDestination> { entry ->
+                        val destination = entry.toRoute<ArtistDetailDestination>()
+                        ArtistDetailRoute(
+                            artistId = destination.artistId,
+                            artistName = destination.artistName,
+                            gridQuality = settings.gridQuality,
+                            onBack = { navController.popBackStack() },
+                            onPostClick = { _, index ->
+                                // The pager swipes through this artist's works, which the
+                                // view model publishes under a key derived from the tag.
+                                navController.navigate(
+                                    PostDetailDestination(
+                                        startIndex = index,
+                                        galleryKey = " ${destination.artistName}",
+                                    )
+                                )
+                            },
                         )
                     }
 
@@ -319,10 +363,15 @@ fun YandeNavHost(
                     }
 
                     composable<SettingsDestination> {
-                        // Entering the screen re-measures the caches: the walk is cheap and
-                        // it keeps the figure honest if something else changed the cache
-                        // while this screen was off-screen.
-                        LaunchedEffect(Unit) { themeViewModel.refreshCacheStats() }
+                        // Entering the screen re-measures both figures: the walks are
+                        // cheap and they keep the numbers honest if something else changed
+                        // while this screen was off-screen. The cache and the storage are
+                        // measured separately because they answer different questions -
+                        // reclaimable space versus space already spent.
+                        LaunchedEffect(Unit) {
+                            themeViewModel.refreshCacheStats()
+                            themeViewModel.refreshStorageUsage()
+                        }
 
                         SettingsRoute(
                             settings = settings,
@@ -333,10 +382,12 @@ fun YandeNavHost(
                             onContentFilter = themeViewModel::setContentFilter,
                             onImageQuality = themeViewModel::setImageQuality,
                             onGridQuality = themeViewModel::setGridQuality,
+                            onDownloadQuality = themeViewModel::setDownloadQuality,
                             onDownloadCollection = themeViewModel::setDownloadCollection,
         onFavoriteDownloadExclusive = themeViewModel::setFavoriteDownloadExclusive,
         onExclusiveNoticeShown = themeViewModel::consumeExclusiveNotice,
         onClearCache = themeViewModel::clearCache,
+        onImageCacheProfile = themeViewModel::setImageCacheProfile,
                             onBlockTag = themeViewModel::blockTag,
                             onUnblockTag = themeViewModel::unblockTag,
                             onCheckUpdate = {
@@ -373,11 +424,17 @@ fun YandeNavHost(
                             gridQuality = settings.gridQuality,
                             onBack = { navController.popBackStack() },
                             onPostClick = { _, index ->
-                                // History has no gallery session of its own, so the pager
-                                // falls back to fetching page 1 rather than reusing a list
-                                // that is not in memory.
+                                // The history view model publishes its list under
+                                // [HistoryViewModel.HISTORY_KEY], so the pager can swipe
+                                // through the trail itself. Passing an empty key - as this
+                                // did - made the pager fetch page 1 of the live feed
+                                // instead, so the index the tile supplied pointed at a
+                                // different picture entirely.
                                 navController.navigate(
-                                    PostDetailDestination(startIndex = index, galleryKey = "")
+                                    PostDetailDestination(
+                                        startIndex = index,
+                                        galleryKey = HistoryViewModel.HISTORY_KEY,
+                                    )
                                 )
                             },
                         )

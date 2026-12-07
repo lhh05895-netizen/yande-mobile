@@ -2,6 +2,7 @@ package app.yandemobile.client.feature.discover
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,15 +12,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -30,33 +28,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import app.yandemobile.client.core.model.Orientation
 import app.yandemobile.client.core.model.PostFilter
-import app.yandemobile.client.core.model.ScoreFloor
 import app.yandemobile.client.core.model.SortOrder
 import app.yandemobile.client.core.model.TimeWindow
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
 
-/** The three expandable rows at the top of the sheet. */
-private enum class FilterRow(val label: String) {
-    ORIENTATION("图片方向"),
-    SCORE("评分下限"),
-    TIME("发布时间"),
-}
-
 /**
  * Filter bottom sheet.
  *
- * Follows the reference layout: expandable rows that reveal a radio list, a separate sort
- * section, and a reset action. A local copy is edited here and handed back only on "完成",
- * so dismissing the sheet leaves the gallery untouched.
+ * A local copy is edited here and handed back only on "完成", so dismissing the sheet leaves
+ * the gallery untouched.
  *
- * Every row maps to a query the server actually supports. There is deliberately no language
- * or page-count row, because yande.re has neither field and a row that cannot filter would
- * be a dead control.
+ * **Every option shown maps to a query the server genuinely supports.** Two rows were
+ * removed rather than repaired:
+ *
+ * * *图片方向* sent the tags `portrait` / `landscape`. `portrait` does not exist on this
+ *   site (it returned nothing at all); `landscape` does exist but is an ordinary subject
+ *   tag meaning "风景", so selecting 横图 quietly searched for scenery instead of for wide
+ *   images — it looked like it worked while answering a different question. Moebooru
+ *   compares dimensions only against numeric literals, so there is no expression for
+ *   "taller than it is wide" and the row could not be made correct.
+ * * *评分下限* was a second way to say "popular", duplicating the sort list. The sort
+ *   section already covers that intent in one control instead of two.
+ *
+ * What remains is one row that actually narrows results and a sort section that orders
+ * them. Both are laid out as chips rather than a single value behind a fold-out: with only
+ * four options each, the fold cost a tap per choice and hid the current selection behind
+ * the row's trailing label.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,7 +71,6 @@ fun FilterSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var draft by remember { mutableStateOf(initial) }
-    var expanded by remember { mutableStateOf<FilterRow?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -76,187 +78,120 @@ fun FilterSheet(
         shape = Radius.sheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.xl)) {
-            SheetHeader(onDone = { onApply(draft) })
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = Spacing.xl)
+                .verticalScroll(rememberScrollState())
+                .heightIn(max = 560.dp),
+        ) {
+            SheetHeader()
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                ExpandableRow(
-                    label = FilterRow.ORIENTATION.label,
-                    value = draft.orientation.label,
-                    isActive = draft.orientation != Orientation.ANY,
-                    isExpanded = expanded == FilterRow.ORIENTATION,
-                    onToggle = { expanded = expanded.toggle(FilterRow.ORIENTATION) },
+            SectionLabel("发布时间")
+            TimeWindow.entries.forEach { option ->
+                OptionRow(
+                    label = option.label,
+                    selected = draft.timeWindow == option,
+                    onSelect = { draft = draft.copy(timeWindow = option) },
                 )
-                if (expanded == FilterRow.ORIENTATION) {
-                    Orientation.entries.forEach { option ->
-                        RadioRow(
-                            label = option.label,
-                            selected = draft.orientation == option,
-                            onSelect = { draft = draft.copy(orientation = option) },
-                        )
-                    }
-                }
+            }
 
-                ExpandableRow(
-                    label = FilterRow.SCORE.label,
-                    value = draft.scoreFloor.label,
-                    isActive = draft.scoreFloor != ScoreFloor.ANY,
-                    isExpanded = expanded == FilterRow.SCORE,
-                    onToggle = { expanded = expanded.toggle(FilterRow.SCORE) },
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+
+            SectionLabel("排序")
+            SortOrder.entries.forEach { option ->
+                OptionRow(
+                    label = option.label,
+                    selected = draft.sortOrder == option,
+                    onSelect = { draft = draft.copy(sortOrder = option) },
                 )
-                if (expanded == FilterRow.SCORE) {
-                    ScoreFloor.entries.forEach { option ->
-                        RadioRow(
-                            label = option.label,
-                            selected = draft.scoreFloor == option,
-                            onSelect = { draft = draft.copy(scoreFloor = option) },
-                        )
-                    }
-                }
-
-                ExpandableRow(
-                    label = FilterRow.TIME.label,
-                    value = draft.timeWindow.label,
-                    isActive = draft.timeWindow != TimeWindow.ALL,
-                    isExpanded = expanded == FilterRow.TIME,
-                    onToggle = { expanded = expanded.toggle(FilterRow.TIME) },
-                )
-                if (expanded == FilterRow.TIME) {
-                    TimeWindow.entries.forEach { option ->
-                        RadioRow(
-                            label = option.label,
-                            selected = draft.timeWindow == option,
-                            onSelect = { draft = draft.copy(timeWindow = option) },
-                        )
-                    }
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-
-                Text(
-                    text = "排序",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(
-                        start = Spacing.lg,
-                        top = Spacing.sm,
-                        bottom = Spacing.xs,
-                    ),
-                )
-
-                SortOrder.entries.forEach { option ->
-                    RadioRow(
-                        label = option.label,
-                        selected = draft.sortOrder == option,
-                        onSelect = { draft = draft.copy(sortOrder = option) },
-                    )
-                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            TextButton(
-                onClick = { draft = PostFilter.Default },
-                modifier = Modifier.padding(start = Spacing.sm, top = Spacing.sm),
+            // Split actions rather than one "reset" buried under the list: with the sheet
+            // this short, a reset that silently leaves it open reads as nothing happening.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("重置筛选", color = MaterialTheme.colorScheme.primary)
+                TextButton(
+                    onClick = { draft = PostFilter.Default },
+                    // Nothing to reset is a dead control; the label stays but the action is
+                    // off, which is clearer than hiding a button that keeps moving.
+                    enabled = !draft.isDefault,
+                ) {
+                    Text("重置筛选")
+                }
+                TextButton(onClick = { onApply(draft) }) {
+                    Text("完成", color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
     }
 }
 
-/** Collapses the given row when it is already open, otherwise opens it. */
-private fun FilterRow?.toggle(row: FilterRow): FilterRow? =
-    if (this == row) null else row
-
 @Composable
-private fun SheetHeader(onDone: () -> Unit) {
+private fun SheetHeader() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Spacing.lg, vertical = Spacing.md),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
             text = "筛选",
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        TextButton(onClick = onDone) {
-            Text("完成", color = MaterialTheme.colorScheme.primary)
-        }
     }
 }
 
 @Composable
-private fun ExpandableRow(
-    label: String,
-    value: String,
-    isActive: Boolean,
-    isExpanded: Boolean,
-    onToggle: () -> Unit,
-) {
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(
+            start = Spacing.lg,
+            top = Spacing.md,
+            bottom = Spacing.xs,
+        ),
+    )
+}
+
+/**
+ * One selectable option.
+ *
+ * Selection is shown by a tinted label plus a check that occupies a fixed slot, so the row
+ * keeps its height and the text does not shift as the choice moves between rows. The whole
+ * row is the target, which is the difference the fold-out list made: there, the tap had to
+ * land on the value, here anywhere on the line works.
+ */
+@Composable
+private fun OptionRow(label: String, selected: Boolean, onSelect: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            .clickable(onClick = onSelect)
+            .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+            .semantics {
+                contentDescription = if (selected) "$label，已选中" else label
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            // An active filter is tinted so the user can see the sheet is narrowing
-            // results without expanding every row.
-            color = if (isActive) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
-        Icon(
-            imageVector = if (isExpanded) {
-                Icons.Filled.KeyboardArrowUp
-            } else {
-                Icons.Filled.KeyboardArrowDown
-            },
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .padding(start = Spacing.xs)
-                .size(Sizes.iconSmall),
-        )
-    }
-}
-
-@Composable
-private fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onSelect)
-            .padding(start = Spacing.xxl, end = Spacing.lg),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
             color = if (selected) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -264,13 +199,22 @@ private fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
             },
             modifier = Modifier.weight(1f),
         )
-        RadioButton(
-            selected = selected,
-            onClick = onSelect,
-            colors = RadioButtonDefaults.colors(
-                selectedColor = MaterialTheme.colorScheme.primary,
-                unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            ),
-        )
+
+        // A fixed-size slot that is either a check or nothing. Drawing the check always and
+        // flipping its alpha would be simpler, but an invisible icon still contributes its
+        // semantics, and the row would announce "selected" for every option.
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(Sizes.icon),
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(Sizes.iconSmall),
+                )
+            }
+        }
     }
 }

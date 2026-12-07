@@ -150,11 +150,14 @@ class GalleryViewModel(
             }
         }
         viewModelScope.launch {
-            downloads.observeDownloads().collect { rows ->
+            // Flags only, not full rows: progress writes re-emit the whole downloads table,
+            // and this grid only ever draws a two-state badge. See
+            // DownloadRepository.observeDownloadFlags.
+            downloads.observeDownloadFlags().collect { flags ->
                 _uiState.update {
                     it.copy(
                         quickActions = it.quickActions.copy(
-                            downloads = QuickActionState.ofDownloads(rows),
+                            downloads = QuickActionState.ofFlags(flags),
                         ),
                     )
                 }
@@ -273,7 +276,12 @@ class GalleryViewModel(
      */
     fun download(post: Post) {
         viewModelScope.launch {
-            val accepted = downloads.enqueue(post, settings.downloadCollection.first())
+            val collectionId = settings.downloadCollection.first()
+            val accepted = downloads.enqueue(
+                post,
+                collectionId,
+                quality = settings.downloadQuality.first(),
+            )
             if (!accepted) message.value = REJECTED_MESSAGE
         }
     }
@@ -281,10 +289,14 @@ class GalleryViewModel(
     /** Quick download into an explicitly chosen collection, from the long-press picker. */
     fun downloadInto(post: Post, collectionId: Long) {
         viewModelScope.launch {
-            // Choosing here also sets the default, so the next plain tap lands in the same
-            // place the user just picked.
-            settings.setDownloadCollection(collectionId)
-            val accepted = downloads.enqueue(post, collectionId)
+            // Deliberately not saved as the default: this picker is a per-download override.
+            // The default is set from the downloads screen or settings, where it is an
+            // explicit action rather than a side effect of saving one image.
+            val accepted = downloads.enqueue(
+                post,
+                collectionId,
+                quality = settings.downloadQuality.first(),
+            )
             if (!accepted) {
                 // Already on disk: re-file the existing copy rather than writing a second
                 // one. That is what picking a collection means once the file exists.
@@ -319,8 +331,13 @@ class GalleryViewModel(
         viewModelScope.launch {
             collections.createCollection(name)
                 .onSuccess { id ->
-                    settings.setDownloadCollection(id)
-                    val accepted = downloads.enqueue(post, id)
+                    // Deliberately not saved as the default: creating a collection from this
+                    // picker is a per-download override, not an explicit default change.
+                    val accepted = downloads.enqueue(
+                        post,
+                        id,
+                        quality = settings.downloadQuality.first(),
+                    )
                     if (!accepted && downloads.isDownloaded(post.id)) {
                         downloads.moveToCollection(post.id, id)
                     }
@@ -631,6 +648,19 @@ class GalleryViewModel(
     /** Identifies this gallery's cached list; see [GallerySession]. */
     private fun galleryKey(query: TagQuery, filter: PostFilter): String =
         filter.key(query)
+
+    /**
+     * Key this gallery is currently publishing its list under.
+     *
+     * The screen needs this to open the detail pager: [GallerySession] is keyed by the
+     * live query plus filters, and that key changes the moment the user edits a filter.
+     * A route recorded when the gallery was first opened would still name the *old* list,
+     * so the detail screen would read the wrong posts for the index it was given — the
+     * first page of the previous filter instead of the tile that was tapped.
+     *
+     * Read from the same state the publishes use, so the two cannot disagree.
+     */
+    fun currentGalleryKey(): String = galleryKey(_uiState.value.query, _uiState.value.filter)
 
     /**
      * Called by the grid as the user nears the end. No-ops while a request is in flight or

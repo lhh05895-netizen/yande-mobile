@@ -15,30 +15,22 @@ enum class SortOrder(val label: String, val expression: String?) {
     RANDOM("随机", "order:random"),
 }
 
-/** Published-time window. Expressed as relative days so the query stays current. */
+/**
+ * Published-time window.
+ *
+ * Expressed as relative days so the query stays current, then converted to an absolute
+ * lower bound at query time — the one date form the API accepts.
+ *
+ * The labels name the *range* rather than the day boundary because that is what the user is
+ * choosing between. "今天" is one day, not "since midnight": the server has no clock-relative
+ * operator, so the window is computed from the device clock and a post uploaded this morning
+ * but counted from yesterday's date would otherwise fall outside it.
+ */
 enum class TimeWindow(val label: String, val days: Int?) {
     ALL("全部时间", null),
     TODAY("今天", 1),
     THIS_WEEK("本周", 7),
     THIS_MONTH("本月", 30),
-}
-
-/** Image orientation, mapped to the server's built-in dimension filters. */
-enum class Orientation(val label: String, val expression: String?) {
-    ANY("不限", null),
-    PORTRAIT("竖图", "portrait"),
-    LANDSCAPE("横图", "landscape"),
-}
-
-/**
- * Minimum score threshold. Uses the server's `score:>=N` operator.
- */
-enum class ScoreFloor(val label: String, val minimum: Int?) {
-    ANY("不限", null),
-    TEN("10 分以上", 10),
-    FIFTY("50 分以上", 50),
-    HUNDRED("100 分以上", 100),
-    FIVE_HUNDRED("500 分以上", 500),
 }
 
 /**
@@ -47,25 +39,27 @@ enum class ScoreFloor(val label: String, val minimum: Int?) {
  * Kept separate from [TagQuery] because these are global gallery modifiers, whereas tags
  * are the actual search. The two are combined into a single API expression only at the
  * repository boundary, so a screen never has to reason about concatenation order.
+ *
+ * **Only fields the server can genuinely filter on live here.** An orientation row was
+ * removed rather than fixed: Moebooru compares dimensions only against numeric literals
+ * (`width:1000..2000`), never against another column, so there is no expression for
+ * "taller than it is wide". The `portrait` tag it used to send does not exist — it returned
+ * nothing at all — and `landscape` turned out to be an ordinary subject tag ("风景"), which
+ * is why that row appeared to half-work while actually filtering on a completely different
+ * concept. A score floor was removed for the same reason: it is a second way to say
+ * "popular", and the sort list already covers that intent.
  */
 data class PostFilter(
-    val orientation: Orientation = Orientation.ANY,
-    val scoreFloor: ScoreFloor = ScoreFloor.ANY,
     val timeWindow: TimeWindow = TimeWindow.ALL,
     val sortOrder: SortOrder = SortOrder.NEWEST,
 ) {
     /** True when the user has changed nothing, which lets the UI skip the filter bar. */
     val isDefault: Boolean
-        get() = orientation == Orientation.ANY &&
-            scoreFloor == ScoreFloor.ANY &&
-            timeWindow == TimeWindow.ALL &&
-            sortOrder == SortOrder.NEWEST
+        get() = timeWindow == TimeWindow.ALL && sortOrder == SortOrder.NEWEST
 
     /** Number of active filters, shown as a badge on the filter button. */
     val activeCount: Int
         get() = listOf(
-            orientation != Orientation.ANY,
-            scoreFloor != ScoreFloor.ANY,
             timeWindow != TimeWindow.ALL,
             sortOrder != SortOrder.NEWEST,
         ).count { it }
@@ -78,8 +72,6 @@ data class PostFilter(
      */
     fun toExpressions(now: Calendar = Calendar.getInstance()): List<String> =
         buildList {
-            orientation.expression?.let(::add)
-            scoreFloor.minimum?.let { add("score:>=$it") }
             timeWindow.days?.let { days ->
                 // The API has no relative-time operator (`age:<1day` returns nothing), so
                 // the window is converted to an absolute date lower bound at query time.

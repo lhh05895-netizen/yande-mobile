@@ -46,10 +46,11 @@ android {
         // tracked files. Android refuses to install an APK whose versionCode does not
         // exceed the installed one, so this must be incremented for every published
         // build; the in-app updater compares versionName, which is why both move together.
-        // Current: 1.1.1. The patch bump carries no schema change (still version 8),
-        // so upgrading from 1.1.0 keeps every favourite and download row untouched.
-        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10101
-        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.1.1"
+        // Current: 1.2.1. The patch bump carries two schema versions (8 -> 10: favourite
+        // artists, artist style tags), so upgrading from 1.2.0 migrates the database in
+        // place; every favourite, download and folder row survives untouched.
+        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10102
+        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

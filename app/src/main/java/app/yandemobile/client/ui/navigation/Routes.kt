@@ -54,3 +54,19 @@ data class PostDetailDestination(
     val startIndex: Int,
     val galleryKey: String,
 )
+
+/**
+ * A saved artist's own screen: cover, notes, and their works from the site.
+ *
+ * Carries both the row id and the tag name. The id is what the local record is keyed by; the
+ * name is what the works request needs, and it is known before the row loads - so the grid
+ * can render without waiting for the database, and a record deleted while the screen is open
+ * still leaves a usable query behind.
+ *
+ * @property artistName the yande.re artist tag, used verbatim as the works query.
+ */
+@Serializable
+data class ArtistDetailDestination(
+    val artistId: Long,
+    val artistName: String,
+)

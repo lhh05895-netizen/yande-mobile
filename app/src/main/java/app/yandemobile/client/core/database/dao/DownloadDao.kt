@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import app.yandemobile.client.core.database.entity.DownloadEntity
+import app.yandemobile.client.core.database.entity.DownloadFlag
 import app.yandemobile.client.core.database.entity.DownloadStatus
 import kotlinx.coroutines.flow.Flow
 
@@ -21,6 +22,35 @@ interface DownloadDao {
     /** Newest first, observed so the download screen reacts the moment a row changes. */
     @Query("SELECT * FROM downloads ORDER BY savedAt DESC")
     fun observeAll(): Flow<List<DownloadEntity>>
+
+    /**
+     * Just the two columns a grid's quick-action badge is drawn from.
+     *
+     * Every browsing grid (gallery, ranking, history, favourites) observes the downloads
+     * table only to answer "is this post downloaded, and is it still running". Reading the
+     * whole row for that made each progress write - the queue emits roughly twenty per file -
+     * rebuild every Entity and re-map the whole table in four separate screens.
+     *
+     * Selecting only `postId` and `status` means a progress tick produces a result set that
+     * is byte-for-byte identical to the previous one, so `distinctUntilChanged` upstream
+     * drops it and no grid recomposes. Rows are still ordered like [observeAll] so the maps
+     * built from either agree.
+     *
+     * The downloads screen deliberately keeps [observeAll]: it shows progress bars and error
+     * text, so it genuinely needs the full row.
+     */
+    @Query("SELECT postId, status FROM downloads ORDER BY savedAt DESC")
+    fun observeFlags(): Flow<List<DownloadFlag>>
+
+    /**
+     * Every row, read once.
+     *
+     * Used by the gallery reconcile pass, which needs a snapshot rather than a
+     * subscription: it runs on screen entry, and a live flow would re-probe every file each
+     * time a row changed — including the changes the pass itself makes.
+     */
+    @Query("SELECT * FROM downloads ORDER BY savedAt DESC")
+    suspend fun getAll(): List<DownloadEntity>
 
     /** The queue's working set: anything not finished, in submission order. */
     @Query(

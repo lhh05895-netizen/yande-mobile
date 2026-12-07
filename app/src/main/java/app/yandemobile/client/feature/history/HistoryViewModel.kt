@@ -13,6 +13,7 @@ import app.yandemobile.client.core.data.DownloadCollectionRepository
 import app.yandemobile.client.core.data.FavoriteDownloadGate
 import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.data.FavoriteRequest
+import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.data.HistoryRepository
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.model.Post
@@ -21,7 +22,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -54,6 +57,7 @@ class HistoryViewModel(
     private val downloads: DownloadRepository,
     private val settings: SettingsRepository,
     private val collections: DownloadCollectionRepository,
+    private val session: GallerySession,
 ) : ViewModel() {
 
     private val message = MutableStateFlow<String?>(null)
@@ -82,6 +86,20 @@ class HistoryViewModel(
     )
 
     init {
+        // Publish the list so the detail pager can swipe through *these* posts.
+        //
+        // Without it the pager was pushed with an empty gallery key and fell back to
+        // fetching page 1 of the server feed - a completely different list from the one the
+        // user tapped. The index it had been given then pointed at an unrelated post, which
+        // is why opening history entries appeared to show the wrong picture and why
+        // swiping from there moved through the live feed instead of the trail.
+        viewModelScope.launch {
+            uiState
+                .map { it.posts }
+                .distinctUntilChanged()
+                .collect { posts -> session.publish(HISTORY_KEY, posts) }
+        }
+
         // Favourite and download flags for the tile shortcuts.
         viewModelScope.launch {
             favorites.observeFavoriteIds().collect { ids ->
@@ -89,9 +107,10 @@ class HistoryViewModel(
             }
         }
         viewModelScope.launch {
-            downloads.observeDownloads().collect { rows ->
+            // Flags only, not full rows - see DownloadRepository.observeDownloadFlags.
+            downloads.observeDownloadFlags().collect { flags ->
                 quickActions.update {
-                    it.copy(downloads = QuickActionState.ofDownloads(rows))
+                    it.copy(downloads = QuickActionState.ofFlags(flags))
                 }
             }
         }
@@ -115,7 +134,12 @@ class HistoryViewModel(
     /** Quick download; destination follows the default collection in settings. */
     fun download(post: Post) {
         viewModelScope.launch {
-            val accepted = downloads.enqueue(post, settings.downloadCollection.first())
+            val collectionId = settings.downloadCollection.first()
+            val accepted = downloads.enqueue(
+                post,
+                collectionId,
+                quality = settings.downloadQuality.first(),
+            )
             if (!accepted) message.value = "这张图已经下载过了"
         }
     }
@@ -173,8 +197,14 @@ class HistoryViewModel(
     /** Quick download into an explicitly chosen collection. */
     fun downloadInto(post: Post, collectionId: Long) {
         viewModelScope.launch {
-            settings.setDownloadCollection(collectionId)
-            val accepted = downloads.enqueue(post, collectionId)
+            // Deliberately not saved as the default: this picker is a per-download override.
+            // The default is set from the downloads screen or settings, where it is an
+            // explicit action rather than a side effect of saving one image.
+            val accepted = downloads.enqueue(
+                post,
+                collectionId,
+                quality = settings.downloadQuality.first(),
+            )
             when {
                 accepted -> message.value = "已加入下载队列"
                 // Already on disk: re-file rather than duplicate.
@@ -191,8 +221,13 @@ class HistoryViewModel(
         viewModelScope.launch {
             collections.createCollection(name)
                 .onSuccess { id ->
-                    settings.setDownloadCollection(id)
-                    val accepted = downloads.enqueue(post, id)
+                    // Deliberately not saved as the default: creating a collection from this
+                    // picker is a per-download override, not an explicit default change.
+                    val accepted = downloads.enqueue(
+                        post,
+                        id,
+                        quality = settings.downloadQuality.first(),
+                    )
                     message.value = if (accepted || !downloads.isDownloaded(post.id)) {
                         "已创建「${name.trim()}」并加入下载队列"
                     } else {
@@ -233,6 +268,15 @@ class HistoryViewModel(
         private const val BLOCKED_DOWNLOADING_MESSAGE =
             "该图片正在下载，请等待下载完成后再收藏。"
 
+        /**
+         * Session key for the history list.
+         *
+         * The leading space is not legal in a tag expression, so it cannot collide with a
+         * real gallery key - the same trick [app.yandemobile.client.feature.favorite.FavoriteViewModel.FAVORITES_KEY]
+         * uses.
+         */
+        const val HISTORY_KEY = " @history"
+
         fun factory(): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]
@@ -244,6 +288,7 @@ class HistoryViewModel(
                     downloads = app.container.downloadRepository,
                     settings = app.container.settingsRepository,
                     collections = app.container.downloadCollectionRepository,
+                    session = app.container.gallerySession,
                 )
             }
         }

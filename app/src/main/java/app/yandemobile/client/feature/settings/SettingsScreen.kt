@@ -1,17 +1,25 @@
 package app.yandemobile.client.feature.settings
 
 import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -19,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,15 +50,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.yandemobile.client.BuildConfig
 import app.yandemobile.client.core.data.ContentFilter
 import app.yandemobile.client.core.data.GridStyle
+import app.yandemobile.client.core.data.ImageCacheProfile
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.data.ThemeMode
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.util.ImageCacheManager
+import app.yandemobile.client.core.util.StorageUsageManager
 import app.yandemobile.client.ui.theme.AppSettingsUiState
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
@@ -73,10 +86,12 @@ fun SettingsRoute(
     onContentFilter: (ContentFilter) -> Unit,
     onImageQuality: (ImageQuality) -> Unit,
     onGridQuality: (ImageQuality) -> Unit,
+    onDownloadQuality: (ImageQuality) -> Unit,
     onDownloadCollection: (Long) -> Unit,
     onFavoriteDownloadExclusive: (Boolean) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
+    onImageCacheProfile: (ImageCacheProfile) -> Unit,
     onBlockTag: (String) -> Unit,
     onUnblockTag: (String) -> Unit,
     onCheckUpdate: () -> Unit,
@@ -92,10 +107,12 @@ fun SettingsRoute(
         onContentFilter = onContentFilter,
         onImageQuality = onImageQuality,
         onGridQuality = onGridQuality,
+        onDownloadQuality = onDownloadQuality,
         onDownloadCollection = onDownloadCollection,
         onFavoriteDownloadExclusive = onFavoriteDownloadExclusive,
         onExclusiveNoticeShown = onExclusiveNoticeShown,
         onClearCache = onClearCache,
+        onImageCacheProfile = onImageCacheProfile,
         onBlockTag = onBlockTag,
         onUnblockTag = onUnblockTag,
         onCheckUpdate = onCheckUpdate,
@@ -115,10 +132,12 @@ fun SettingsScreen(
     onContentFilter: (ContentFilter) -> Unit,
     onImageQuality: (ImageQuality) -> Unit,
     onGridQuality: (ImageQuality) -> Unit,
+    onDownloadQuality: (ImageQuality) -> Unit,
     onDownloadCollection: (Long) -> Unit,
     onFavoriteDownloadExclusive: (Boolean) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
+    onImageCacheProfile: (ImageCacheProfile) -> Unit,
     onBlockTag: (String) -> Unit,
     onUnblockTag: (String) -> Unit,
     onCheckUpdate: () -> Unit,
@@ -184,6 +203,10 @@ fun SettingsScreen(
             },
         )
     }
+
+    // The confirmation that used to be here asked the user to arbitrate a byte count they
+    // had no way to judge. The profile is now a maximum that ImageCacheProfile.resolveBytes
+    // caps automatically on a full device, so there is nothing left to confirm.
 
     pendingFilter?.let { target ->
         AlertDialog(
@@ -251,115 +274,165 @@ fun SettingsScreen(
             // the only group a user revisits deliberately; storage and version last,
             // because they are read once in a while at most.
 
-            SectionHeader("外观")
-            ValueRow(
-                title = "主题",
-                value = settings.themeMode.label(),
-                onClick = { sheet = SettingsSheet.Theme },
-                testTag = TAG_THEME,
-            )
-            SwitchRow(
-                title = "动态取色",
-                subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    "跟随壁纸颜色，会覆盖主题配色"
-                } else {
-                    "需要 Android 12 及以上系统"
-                },
-                checked = settings.dynamicColor,
-                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-                onCheckedChange = onDynamicColor,
-            )
+            // Grouped by what the user is trying to do, not by which subsystem the setting
+            // happens to live in. The three quality settings are the case that forced this:
+            // they were once one row each inside a single "browsing" group, but two of them
+            // change what appears on screen while the third decides what gets written to
+            // disk - a permanent, irreversible difference that a shared heading hid.
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("浏览")
-            ValueRow(
-                title = "网格布局",
-                value = settings.gridStyle.label(),
-                onClick = { sheet = SettingsSheet.Grid },
-                testTag = TAG_GRID_STYLE,
-            )
-            ValueRow(
-                title = "图片间距",
-                value = "${settings.gridSpacing} 像素",
-                onClick = { sheet = SettingsSheet.Spacing },
-                testTag = TAG_GRID_SPACING,
-            )
-            ValueRow(
-                title = "列表画质",
-                value = settings.gridQuality.gridLabel(),
-                onClick = { sheet = SettingsSheet.GridQuality },
-                testTag = TAG_GRID_QUALITY,
-            )
-            ValueRow(
-                title = "详情页画质",
-                value = settings.imageQuality.imageLabel(),
-                onClick = { sheet = SettingsSheet.ImageQuality },
-                testTag = TAG_IMAGE_QUALITY,
-            )
-            Hint("列表画质影响浏览时的流量；详情页画质只在你点开大图时生效。")
+            SettingsGroup(title = "外观") {
+                ValueRow(
+                    title = "主题",
+                    value = settings.themeMode.label(),
+                    onClick = { sheet = SettingsSheet.Theme },
+                    testTag = TAG_THEME,
+                )
+                RowDivider()
+                SwitchRow(
+                    title = "动态取色",
+                    subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        "跟随壁纸颜色，会覆盖主题配色"
+                    } else {
+                        "需要 Android 12 及以上系统"
+                    },
+                    checked = settings.dynamicColor,
+                    enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                    onCheckedChange = onDynamicColor,
+                )
+            }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("内容")
-            ValueRow(
-                title = "内容过滤",
-                value = settings.contentFilter.label(),
-                onClick = { sheet = SettingsSheet.Content },
-                testTag = TAG_CONTENT_FILTER,
-            )
-            Hint("默认只请求安全内容，因此列表会比网页少。想看与网页一致的结果，选「全部内容」。")
-            BlacklistRow(
-                count = settings.blockedTags.size,
-                onClick = { sheet = SettingsSheet.Blacklist },
-            )
+            // Both qualities here are "how it looks while I am looking at it": nothing is
+            // saved, and every pixel spent is traffic that disappears when the screen does.
+            SettingsGroup(
+                title = "浏览",
+                hint = "两项画质只影响屏幕上看到的清晰度，不会改变下载到手机的图片。",
+            ) {
+                ValueRow(
+                    title = "网格布局",
+                    value = settings.gridStyle.label(),
+                    onClick = { sheet = SettingsSheet.Grid },
+                    testTag = TAG_GRID_STYLE,
+                )
+                RowDivider()
+                ValueRow(
+                    title = "图片间距",
+                    value = "${settings.gridSpacing} 像素",
+                    onClick = { sheet = SettingsSheet.Spacing },
+                    testTag = TAG_GRID_SPACING,
+                )
+                RowDivider()
+                ValueRow(
+                    title = "列表画质",
+                    value = settings.gridQuality.gridLabel(),
+                    onClick = { sheet = SettingsSheet.GridQuality },
+                    testTag = TAG_GRID_QUALITY,
+                )
+                RowDivider()
+                ValueRow(
+                    title = "详情页画质",
+                    value = settings.imageQuality.imageLabel(),
+                    onClick = { sheet = SettingsSheet.ImageQuality },
+                    testTag = TAG_IMAGE_QUALITY,
+                )
+            }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("存储")
-            ValueRow(
-                title = "默认下载集合",
-                value = settings.downloadCollectionName,
-                onClick = { sheet = SettingsSheet.DownloadCollection },
-                testTag = TAG_DOWNLOAD_COLLECTION,
-            )
-            Hint("下载的图片会保存到相册的 Pictures/<集合名> 目录；在下载页长按下载按钮可以临时选择其他集合。")
+            // Everything that ends up as a file on the device, collected in one place:
+            // which rendition is saved, where it is filed, and how downloads interact with
+            // favourites. The destination used to sit under "storage" even though it has
+            // nothing to do with how much space anything takes.
+            SettingsGroup(
+                title = "下载",
+                hint = "下载画质决定存到手机里的是哪个版本，与上面的浏览画质无关。" +
+                    "长按下载按钮可以临时选择其他集合，不会改变这里的默认值。",
+            ) {
+                ValueRow(
+                    title = "下载画质",
+                    value = settings.downloadQuality.imageLabel(),
+                    onClick = { sheet = SettingsSheet.DownloadQuality },
+                    testTag = TAG_DOWNLOAD_QUALITY,
+                )
+                RowDivider()
+                ValueRow(
+                    title = "默认下载集合",
+                    value = settings.downloadCollectionName,
+                    onClick = { sheet = SettingsSheet.DownloadCollection },
+                    testTag = TAG_DOWNLOAD_COLLECTION,
+                )
+                RowDivider()
+                SwitchRow(
+                    title = "收藏与下载互斥模式",
+                    subtitle = if (settings.favoriteDownloadExclusive) {
+                        "已开启：下载优先，已下载的图片无法收藏"
+                    } else {
+                        "已关闭：收藏和下载可以同时存在"
+                    },
+                    checked = settings.favoriteDownloadExclusive,
+                    // Opens the confirmation instead of writing the flag: turning this on can
+                    // delete favourite records, so a single stray tap should not be enough.
+                    onCheckedChange = { pendingExclusive = it },
+                    // The name alone says nothing: "mutually exclusive" is a word about
+                    // records, while what the user actually experiences is an image that
+                    // cannot be both saved and starred. Spelled out in terms of the two
+                    // buttons they press.
+                    detail = "同一张图片只能保留一种状态，避免重复占着两份空间。\n\n" +
+                        "开启后（下载优先）：已经下载的图片不能再收藏；先收藏的图片一旦下载成功，" +
+                        "收藏记录会自动取消。\n\n" +
+                        "关闭时：收藏和下载互不影响，保存过的图也可以同时出现在收藏里。",
+                )
+            }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("收藏与下载")
-            SwitchRow(
-                title = "收藏与下载互斥模式",
-                subtitle = if (settings.favoriteDownloadExclusive) {
-                    "已开启：下载优先，已下载的图片无法收藏"
-                } else {
-                    "已关闭：收藏和下载可以同时存在"
-                },
-                checked = settings.favoriteDownloadExclusive,
-                // Opens the confirmation instead of writing the flag: turning this on can
-                // delete favourite records, so a single stray tap should not be enough.
-                onCheckedChange = { pendingExclusive = it },
-            )
-            Hint(
-                "开启后下载优先：已下载的图片不能收藏，收藏后下载成功会自动取消收藏。" +
-                    "开启时会自动清理既已下载又在收藏中的记录，下载文件与下载列表不受影响。"
-            )
-            CacheRow(
-                stats = settings.cacheStats,
-                isClearing = settings.isClearingCache,
-                onClear = onClearCache,
-            )
-            DataRow(
-                hasBackup = settings.hasDatabaseBackup,
-                onBackup = onBackupData,
-            )
+            SettingsGroup(
+                title = "内容",
+                hint = "默认只请求安全内容，因此列表会比网页少。想看与网页一致的结果，选「全部内容」。",
+            ) {
+                ValueRow(
+                    title = "内容过滤",
+                    value = settings.contentFilter.label(),
+                    onClick = { sheet = SettingsSheet.Content },
+                    testTag = TAG_CONTENT_FILTER,
+                )
+                RowDivider()
+                BlacklistRow(
+                    count = settings.blockedTags.size,
+                    onClick = { sheet = SettingsSheet.Blacklist },
+                )
+            }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SectionHeader("关于")
-            ValueRow(
-                title = "检查更新",
-                value = "当前 ${BuildConfig.VERSION_NAME}",
-                onClick = onCheckUpdate,
-                testTag = TAG_CHECK_UPDATE,
-            )
-            InfoRow("Yande Mobile", "非官方客户端，与 yande.re 无关联")
-            InfoRow("数据来源", "图片与标签均来自 yande.re 公共 API")
+            // Space and data, kept apart from the download destination: these rows are
+            // about what the app is already holding, not about what it does next.
+            SettingsGroup(
+                title = "存储",
+                hint = "下载的图片会保存到相册的 Pictures/<集合名> 目录，集合可以在设置或下载页管理。",
+            ) {
+                CacheRow(
+                    stats = settings.cacheStats,
+                    isClearing = settings.isClearingCache,
+                    profile = settings.imageCacheProfile,
+                    effectiveBytes = settings.imageCacheEffectiveBytes,
+                    onClear = onClearCache,
+                    onPickSize = { sheet = SettingsSheet.CacheSize },
+                )
+                RowDivider()
+                StorageUsageRow(usage = settings.storageUsage)
+                RowDivider()
+                DataRow(
+                    hasBackup = settings.hasDatabaseBackup,
+                    onBackup = onBackupData,
+                )
+            }
+
+            SettingsGroup(title = "关于") {
+                ValueRow(
+                    title = "检查更新",
+                    value = "当前 ${BuildConfig.VERSION_NAME}",
+                    onClick = onCheckUpdate,
+                    testTag = TAG_CHECK_UPDATE,
+                )
+                RowDivider()
+                InfoRow("Yande Mobile", "非官方客户端，与 yande.re 无关联")
+                RowDivider()
+                InfoRow("数据来源", "图片与标签均来自 yande.re 公共 API")
+            }
         }
     }
 
@@ -413,6 +486,17 @@ fun SettingsScreen(
             onDismiss = { sheet = null },
         )
 
+        SettingsSheet.DownloadQuality -> ChoiceSheet(
+            title = "下载画质",
+            // Same labels as the detail sheet: "high definition" on screen and "high
+            // definition" in a file should mean the same number of pixels, and inventing
+            // a third vocabulary would make the two settings impossible to compare.
+            options = ImageQuality.entries.map { it to it.imageLabel() },
+            selected = settings.downloadQuality,
+            onSelect = onDownloadQuality,
+            onDismiss = { sheet = null },
+        )
+
         // Collections are managed on the downloads screen; this sheet only picks the
         // default, so it cannot create one and leave a half-configured state behind.
         SettingsSheet.DownloadCollection -> ChoiceSheet(
@@ -423,6 +507,17 @@ fun SettingsScreen(
             selected = settings.downloadCollectionId,
             onSelect = onDownloadCollection,
             onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.CacheSize -> ChoiceSheet(
+            title = "图片缓存上限",
+            options = ImageCacheProfile.entries.map { it to ImageCacheProfile.label(it) },
+            selected = settings.imageCacheProfile,
+            onSelect = onImageCacheProfile,
+            onDismiss = { sheet = null },
+            // Every entry gets a line of explanation: "3 GB" says nothing about whether
+            // that is a lot, and size is the only thing that distinguishes these options.
+            description = { ImageCacheProfile.detail(it) },
         )
 
         SettingsSheet.Content -> ChoiceSheet(
@@ -453,44 +548,232 @@ fun SettingsScreen(
 }
 
 /**
- * Image cache usage and a clear action.
+ * Where the usage bar turns red.
  *
- * The two components are listed separately because they behave differently: clearing disk
- * alone would appear to do nothing while decoded bitmaps stay resident, so the action clears
- * both and the row reports both.
+ * Not 1.0: by the time the cache is full, LRU has already been evicting for a while and
+ * there is nothing left for the user to act on. Turning the bar early is the only point at
+ * which clearing it is a decision rather than a reaction.
+ */
+private const val NEAR_FULL_FRACTION = 0.85f
+
+/**
+ * One cache figure: its name, "used / limit", and a bar showing the proportion.
+ *
+ * The bar carries what the two numbers cannot at a glance. A limit is only meaningful
+ * against usage, and a bar turns "164 MB of 200 MB" into "almost full" without arithmetic.
+ *
+ * The label column is a fixed [METRIC_LABEL_WIDTH] so "内存" and "磁盘" put their figures on
+ * the same vertical. It was a parameter while the storage row also used this component; that
+ * row now shows a total with a small breakdown line instead, so the width is no longer
+ * something callers vary and the parameter went with it.
+ */
+@Composable
+private fun CacheLine(
+    label: String,
+    used: Long,
+    limit: Long,
+    fraction: Float,
+) {
+    Column(modifier = Modifier.padding(top = Spacing.xs)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(METRIC_LABEL_WIDTH),
+            )
+            Text(
+                text = if (limit > 0L) {
+                    "${ImageCacheManager.formatSize(used)} / " +
+                        ImageCacheManager.formatSize(limit)
+                } else {
+                    // No ceiling reported (an older Coil, or a cache that declined to
+                    // answer). Showing "X / 0 B" would read as a bug rather than as an
+                    // unknown, so the usage is shown alone.
+                    ImageCacheManager.formatSize(used)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp)
+                .height(3.dp),
+            color = if (fraction >= NEAR_FULL_FRACTION) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.primary
+            },
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            drawStopIndicator = {},
+        )
+    }
+}
+
+/**
+ * Image cache usage, its ceiling, and a clear action.
+ *
+ * Laid out like [ValueRow]: a title, its current value, and a chevron on the right that
+ * says the row opens something. The chevron matters - this row is the only one in the group
+ * that both navigates and carries a button, and without it the tap target on the title was
+ * invisible while the button beside it was not.
+ *
+ * The clear action is its own row now rather than a trailing button. Sitting it beside the
+ * chevron would have put two unrelated targets in the same corner: one opens the size
+ * picker, the other deletes files, and mis-tapping between them is a real cost. On its own
+ * line it also gets a full-width target instead of being squeezed against the figures.
+ *
+ * Both halves are shown over their *own* ceiling rather than merged into one total. They
+ * are not comparable quantities: the memory figure is a slice of a per-device heap and the
+ * disk figure is a user-chosen budget, so a combined "1.2 GB of 5 GB" would describe a
+ * cache that does not exist.
  */
 @Composable
 private fun CacheRow(
     stats: ImageCacheManager.CacheStats,
     isClearing: Boolean,
+    profile: ImageCacheProfile,
+    effectiveBytes: Long,
     onClear: () -> Unit,
+    onPickSize: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Same floor as [ValueRow]: without it this row was shorter than every
+                // other tappable row in the card, so its chevron sat on a different
+                // vertical and the column looked broken.
+                .heightIn(min = Sizes.touchTarget)
+                .clickable(onClick = onPickSize)
+                .padding(start = ROW_INSET, end = ROW_INSET, top = Spacing.md)
+                .testTag(TAG_CACHE_PROFILE),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
             Text(text = "图片缓存", style = MaterialTheme.typography.bodyLarge)
             Text(
-                text = "内存 ${ImageCacheManager.formatSize(stats.memoryBytes)} · " +
-                    "磁盘 ${ImageCacheManager.formatSize(stats.diskBytes)}",
-                style = MaterialTheme.typography.bodySmall,
+                // The nominal profile, plus the effective figure only when the two
+                // differ. A nearly-full device caps the cache below what the user
+                // picked, and showing the picked number alone would be a quiet lie.
+                text = if (effectiveBytes in 1 until profile.fixedBytes) {
+                    ImageCacheProfile.label(profile) +
+                        "（受存储限制 ${ImageCacheManager.formatSize(effectiveBytes)}）"
+                } else {
+                    ImageCacheProfile.label(profile)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                // Body colour, not the theme's primary: only group headings use that,
+                // and a current value is not a heading.
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // The only weighted child; two would split the leftover width and leave the
+            // chevron's position depending on how long this row's value happens to be.
+            // See [ValueRow] for the measurement that proved it.
+            Spacer(modifier = Modifier.weight(1f))
+            RowChevron()
+        }
+
+        // Both halves are shown over their own ceiling rather than as bare figures:
+        // "12 MB" answers nothing on its own - whether that is a lot depends on the
+        // budget, and comparing the two is how the user decides whether clearing is
+        // worth pressing.
+        Column(
+            modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, top = Spacing.sm),
+        ) {
+            CacheLine(
+                label = "内存",
+                used = stats.memoryBytes,
+                limit = stats.memoryLimitBytes,
+                fraction = stats.memoryFraction,
+            )
+            CacheLine(
+                label = "磁盘",
+                used = stats.diskBytes,
+                limit = stats.diskLimitBytes,
+                fraction = stats.diskFraction,
             )
         }
-        if (isClearing) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                strokeWidth = 2.dp,
-            )
-        } else {
-            TextButton(
-                onClick = onClear,
-                modifier = Modifier.testTag(TAG_CLEAR_CACHE),
-            ) { Text("清除") }
+
+        // The action gets its own row: a full-width tap target, and no chance of a finger
+        // meaning to open the picker and landing on a delete.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = Sizes.touchTarget)
+                .padding(start = ROW_INSET, end = ROW_INSET),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(modifier = Modifier.weight(1f))
+            if (isClearing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                TextButton(
+                    onClick = onClear,
+                    // `end = 0`: the button's own box already sits flush against the row's
+                    // content edge, so any trailing content padding would pull its label
+                    // back inside and break the alignment with the chevrons above. The
+                    // leading padding is kept so the label is not jammed against the
+                    // figures.
+                    contentPadding = PaddingValues(start = Spacing.sm, end = 0.dp),
+                    modifier = Modifier.testTag(TAG_CLEAR_CACHE),
+                ) { Text("清除缓存") }
+            }
         }
+    }
+}
+
+/**
+ * What the app has actually spent on this device: downloads plus the database.
+ *
+ * A read-out, not a setting. It is deliberately not clickable and carries no chevron, no
+ * progress bar and no button - every interactive row on this page has one of those, so
+ * drawing any of them here would invite a tap that does nothing.
+ *
+ * Two lines rather than three. It previously stacked a labelled line per figure (下载 /
+ * 数据库 / 合计), which cost roughly 250dp to say one thing: the total. The total now leads,
+ * with the breakdown demoted to a single small line beneath it - still there for anyone who
+ * wonders where the number came from, at a fraction of the height.
+ */
+@Composable
+private fun StorageUsageRow(usage: StorageUsageManager.StorageUsage) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = ROW_INSET, vertical = Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            Text(text = "本地存储", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = ImageCacheManager.formatSize(usage.totalBytes),
+                style = MaterialTheme.typography.bodyMedium,
+                // The same treatment the other rows give their value, so this reads as a
+                // row with a figure rather than as a heading with decoration.
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+
+        Text(
+            text = "下载 ${ImageCacheManager.formatSize(usage.downloadedBytes)}" +
+                " · 数据库 ${ImageCacheManager.formatSize(usage.databaseBytes)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -552,6 +835,9 @@ private fun ThemeMode.label(): String = when (this) {
 
 /** Test tag for the cache-clear action, so instrumentation need not match on screen text. */
 const val TAG_CLEAR_CACHE = "settings_clear_cache"
+
+/** Test tag for the entry point that opens the cache-size picker. */
+const val TAG_CACHE_PROFILE = "settings_cache_profile"
 const val TAG_CHECK_UPDATE = "settings_check_update"
 const val TAG_BACKUP_DATA = "settings_backup_data"
 const val TAG_THEME = "settings_theme"
@@ -559,6 +845,7 @@ const val TAG_GRID_STYLE = "settings_grid_style"
 const val TAG_GRID_SPACING = "settings_grid_spacing"
 const val TAG_GRID_QUALITY = "settings_grid_quality"
 const val TAG_IMAGE_QUALITY = "settings_image_quality"
+    const val TAG_DOWNLOAD_QUALITY = "settings_download_quality"
 const val TAG_DOWNLOAD_COLLECTION = "settings_download_collection"
 const val TAG_CONTENT_FILTER = "settings_content_filter"
 const val TAG_BLACKLIST = "settings_blacklist"
@@ -598,18 +885,132 @@ private fun ImageQuality.gridLabel(): String = when (this) {
     ImageQuality.ORIGINAL -> "原图（流量最大）"
 }
 
+/**
+ * One titled block of settings.
+ *
+ * A card rather than a run of rows under a coloured heading. The old layout drew every
+ * row identically and separated groups with a hairline, which left the heading floating
+ * between two rows that looked like they belonged to neither. Wrapping each group in its
+ * own surface makes membership a property of the drawing instead of something the reader
+ * has to infer from the last divider they scrolled past.
+ *
+ * Every edge in the group lands on one line. The heading, the card, the text inside the
+ * card and the note below it all start at the same x, which is the property that makes a
+ * column of cards read as deliberate rather than as three things that happen to be stacked.
+ * Getting there means the *card* carries the page's horizontal inset and the heading and
+ * note align with the card's inner text, not with its edge - see [GROUP_INSET] and
+ * [ROW_INSET] for why two numbers are needed to produce one visual line.
+ *
+ * @param hint explanatory text shown *below* the card rather than inside it. Inside, it
+ *   would push the rows apart and blur where the settings end; below, it attaches to the
+ *   group without competing with it. Groups whose rows already explain themselves pass
+ *   null, which is why the parameter is optional rather than required.
+ */
 @Composable
-private fun SectionHeader(text: String) {
-    Text(
-        text = text,
-        modifier = Modifier.padding(start = Spacing.lg, top = Spacing.lg, bottom = Spacing.sm),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
+private fun SettingsGroup(
+    title: String,
+    hint: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = Modifier.padding(horizontal = GROUP_INSET)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            // `GROUP_INSET + ROW_INSET` from the screen edge, which is the same x the rows'
+            // own text starts at. An earlier version added a bare `Spacing.xs` on top of
+            // the group inset, putting the heading 12px right of everything it labelled.
+            // Asymmetric on purpose: more air above the heading than below it. That is
+            // what binds a heading to the card it belongs to instead of leaving it
+            // floating equidistant between two groups - the exact ambiguity the old
+            // divider-plus-heading layout produced.
+            modifier = Modifier.padding(
+                start = ROW_INSET,
+                top = Spacing.xl,
+                bottom = Spacing.sm,
+            ),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Radius.cardShape)
+                // Noticeably lighter than the first attempt's 0.4. A tinted block behind
+                // every group competes with the bottom bar and the top bar for attention,
+                // and made a page of six groups look like a page of six buttons. This is
+                // just enough to separate the card from the page, so the rows stay the
+                // thing being read.
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)),
+            content = content,
+        )
+        if (hint != null) {
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // Same x as the rows above, so the note reads as a continuation of the
+                // card rather than as a caption hanging off its corner.
+                modifier = Modifier.padding(
+                    start = ROW_INSET,
+                    end = ROW_INSET,
+                    top = Spacing.sm,
+                ),
+            )
+        }
+    }
+}
+
+/**
+ * Distance from the screen edge to the card's outer edge.
+ *
+ * Small enough that the card fills the width and reads as a band rather than a floating
+ * chip, large enough that its rounded corner does not crowd the screen edge.
+ */
+private val GROUP_INSET = Spacing.md
+
+/**
+ * Distance from the card's outer edge to the text inside it.
+ *
+ * The single source of truth for the page's left text baseline: [ValueRow], [SwitchRow],
+ * [CacheRow], [RowDivider] and [SettingsGroup]'s heading and note all use it, so the
+ * heading, every row label, every divider start and every note line up on one vertical.
+ * Before this existed the three used `Spacing.xs`, `Spacing.lg` and a bare `Spacing.xs`
+ * relative to different origins, which is what made the column look ragged.
+ */
+private val ROW_INSET = Spacing.lg
+
+/**
+ * Width of the label column in every metric line.
+ *
+ * One value shared by the cache rows and the storage row. Two separate widths was the first
+ * attempt and it put the two groups' figures on different verticals - "内存" sat at 136px
+ * and "下载" at 168px - which is worse than a slightly wide column for the two-character
+ * labels. Sized for the longest label, "数据库".
+ */
+private val METRIC_LABEL_WIDTH = 56.dp
+
+/**
+ * Separator between two rows of the same group.
+ *
+ * Lighter than [HorizontalDivider]'s default and inset to [ROW_INSET], so it starts on the
+ * same vertical as the labels above and below it - a seam inside a card, not a rule across
+ * it. Stopping at the label rather than running edge to edge is what keeps the card's left
+ * corner looking continuous.
+ */
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = ROW_INSET),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
     )
 }
 
 @Composable
-private fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
+private fun RadioRow(
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    description: String? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -618,19 +1019,27 @@ private fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
             // collapses and the row becomes untappable.
             .heightIn(min = Sizes.touchTarget)
             .clickable(onClick = onSelect)
-            .padding(start = Spacing.lg, end = Spacing.lg),
+            .padding(start = ROW_INSET, end = ROW_INSET, top = Spacing.sm, bottom = Spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+            if (description != null) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         RadioButton(
             selected = selected,
             onClick = onSelect,
@@ -642,6 +1051,25 @@ private fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
     }
 }
 
+/**
+ * A row with a switch, and optionally a longer explanation of what the switch does.
+ *
+ * @param subtitle one line describing the current state. This is the *status* - it says
+ *   what is true right now and changes as the switch moves.
+ * @param detail an explanation of what the option even is, for the ones whose name alone
+ *   does not communicate it. Rendered between the summary row and the divider, inside the
+ *   card, because it is part of this setting: pushed out to the group's footnote (where it
+ *   used to live) it appeared to describe the whole group rather than one switch, and a
+ *   user scanning for "what on earth is 互斥模式" had to first work out which of four rows it
+ *   belonged to.
+ *
+ *   Kept distinct from [subtitle] rather than merged: status is short, changes with the
+ *   switch, and belongs on the same line; explanation is long, never changes, and would
+ *   drown the status out if they shared a block.
+ *
+ *   The row's own click target stops above the detail, so tapping the explanation text
+ *   (for example to select it) does not silently flip the setting.
+ */
 @Composable
 private fun SwitchRow(
     title: String,
@@ -649,51 +1077,70 @@ private fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    detail: String? = null,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = Sizes.touchTarget)
-            // A disabled row must not react to taps either, otherwise the switch would
-            // call back on a device where the preference cannot do anything.
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = Sizes.touchTarget)
+                // A disabled row must not react to taps either, otherwise the switch would
+                // call back on a device where the preference cannot do anything.
+                .clickable(enabled = enabled) { onCheckedChange(!checked) }
+                .padding(horizontal = ROW_INSET, vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (enabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    // Tinted with the theme's primary when the switch is on, so the
+                    // current state is legible at a glance without reading the sentence.
+                    color = if (enabled && checked) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled,
             )
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-        )
-    }
-}
 
-/** One-line explanatory text, used under the group it describes. */
-@Composable
-private fun Hint(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
-    )
+        if (detail != null) {
+            // Indented to align with the title, not the card edge, so the note reads as
+            // being *under* the switch it explains. The hairline above it separates
+            // explanation from control without introducing another divider to the card.
+            HorizontalDivider(
+                modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(
+                    start = ROW_INSET,
+                    end = ROW_INSET,
+                    top = Spacing.sm,
+                    bottom = Spacing.md,
+                ),
+            )
+        }
+    }
 }
 
 /** Every picker the settings screen can open. */
@@ -703,9 +1150,61 @@ private enum class SettingsSheet {
     Spacing,
     GridQuality,
     ImageQuality,
+    DownloadQuality,
     DownloadCollection,
+    CacheSize,
     Content,
     Blacklist,
+}
+
+/**
+ * Width reserved for the trailing control slot, in dp.
+ *
+ * Every row that has something on its right - a chevron, an action button - puts it in a
+ * slot of exactly this width, flush against the row's end padding. That is the whole
+ * alignment rule: one slot width, one right edge, no per-row adjustments.
+ */
+private val TRAILING_SLOT = 24.dp
+
+/**
+ * The trailing slot: a fixed-size box that pins its content to the row's right edge.
+ *
+ * **Why a slot and not just an icon.** The rows on this page end in different things - a
+ * chevron, a text button - and each of those brings its own intrinsic width and internal
+ * padding. Laying them out inline meant the right edge depended on what the widget happened
+ * to measure at, so a chevron and a button could not agree: measured 8dp apart, and on rows
+ * with a long value the chevron drifted a further 30px because a second `weight` was
+ * competing with the spacer.
+ *
+ * A fixed-width slot removes both variables. The slot is the last child of a row with no
+ * `spacedBy` gap after it, so its right edge *is* the row's content edge - the same one on
+ * every row in the group - and whatever sits inside it is centred in that edge.
+ */
+@Composable
+private fun TrailingSlot(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier.width(TRAILING_SLOT),
+        contentAlignment = Alignment.CenterEnd,
+        content = content,
+    )
+}
+
+/** The chevron, inside a [TrailingSlot]. */
+@Composable
+private fun RowChevron() {
+    TrailingSlot {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            // Nothing here is announced: the row itself is the control, and a screen
+            // reader that read "chevron" beside every setting would be describing the
+            // decoration.
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.outline,
+        )
+    }
 }
 
 /**
@@ -724,28 +1223,42 @@ private fun ValueRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // A hard floor rather than `heightIn`: the value column below is capped to one
+            // line, so every row in a card is the same height and the card reads as a
+            // table. Before this, a long value (`省流量（约 300 像素，可能发糊）`) wrapped to a
+            // second line and pushed its row 57px taller than its neighbours.
             .heightIn(min = Sizes.touchTarget)
             .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.lg, vertical = Spacing.md)
+            .padding(horizontal = ROW_INSET, vertical = Spacing.md)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
+        // The value sits beside the title and travels with it, instead of being pushed to
+        // the far right by a `weight(1f)` on the title. That weight is what made the column
+        // look broken: a short title like `主题` was stretched to half the card and left a
+        // stretch of empty space in the middle, so the row read as two unrelated columns
+        // rather than one statement. The spacer below is what still reserves the gap when
+        // the value *is* short, so the trailing chevron stays pinned to the right edge and
+        // the rows line up with each other.
         Text(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.outline,
-        )
+        // The single weighted child. The value used to be weighted too, and two weighted
+        // children split the leftover width between them - so the value's share depended on
+        // its own text width and the trailing slot landed at a different x on every row
+        // (measured 30px apart between "跟随系统" and "原图（流量最大）"). Exactly one
+        // weight is what makes the slot's position independent of the text.
+        Spacer(modifier = Modifier.weight(1f))
+        RowChevron()
     }
 }
 
@@ -754,6 +1267,12 @@ private fun ValueRow(
  *
  * A modal rather than inline radios because a sheet is dismissed by the same tap that
  * chooses a value, which is one gesture fewer than scrolling back to where the group was.
+ *
+ * @param description optional second line under each option, for settings whose labels do
+ *   not carry enough to choose between them. The cache sizes are the case that forced it:
+ *   "1 GB" and "5 GB" are both plausible answers to a question the row never asks, and a
+ *   user picking blind will pick the middle one or the biggest one. Omitted everywhere else,
+ *   so the sheets that read fine as bare labels stay compact.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -763,6 +1282,7 @@ private fun <T> ChoiceSheet(
     selected: T,
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit,
+    description: ((T) -> String?)? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -779,6 +1299,9 @@ private fun <T> ChoiceSheet(
                 RadioRow(
                     label = label,
                     selected = option == selected,
+                    // A row and its explanation are one target: tapping the description
+                    // selects the option it describes, rather than doing nothing.
+                    description = description?.invoke(option),
                     onSelect = {
                         onSelect(option)
                         onDismiss()
@@ -797,26 +1320,24 @@ private fun BlacklistRow(count: Int, onClick: () -> Unit) {
             .fillMaxWidth()
             .heightIn(min = Sizes.touchTarget)
             .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.lg, vertical = Spacing.md)
+            .padding(horizontal = ROW_INSET, vertical = Spacing.md)
             .testTag(TAG_BLACKLIST),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
+        // Same title-beside-value rhythm as [ValueRow]; the two are visually identical
+        // rows, so diverging here would show up as a misaligned pair inside one card.
         Text(
             text = "标签黑名单",
             style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
         )
         Text(
             text = if (count == 0) "未设置" else "$count 个",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.outline,
-        )
+        Spacer(modifier = Modifier.weight(1f))
+        RowChevron()
     }
 }
 
@@ -896,7 +1417,7 @@ private fun BlacklistSheet(
 
 @Composable
 private fun InfoRow(title: String, subtitle: String) {
-    Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)) {
+    Column(Modifier.padding(horizontal = ROW_INSET, vertical = Spacing.sm)) {
         Text(text = title, style = MaterialTheme.typography.bodyLarge)
         Text(
             text = subtitle,
@@ -920,7 +1441,7 @@ private fun DataRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            .padding(horizontal = ROW_INSET, vertical = Spacing.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -941,6 +1462,9 @@ private fun DataRow(
         }
         TextButton(
             onClick = onBackup,
+            // `end = 0` for the same reason as the clear button: the label has to stop on
+            // the row's content edge, which is the vertical every chevron uses.
+            contentPadding = PaddingValues(start = Spacing.sm, end = 0.dp),
             modifier = Modifier.testTag(TAG_BACKUP_DATA),
         ) { Text(if (hasBackup) "重新备份" else "立即备份") }
     }

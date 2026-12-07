@@ -17,7 +17,7 @@ import java.util.Calendar
  * 3. **Blacklist** — `-tag` for each blocked tag. Sent to the server rather than filtered
  *    afterwards, because a page of 40 with blocked content removed might leave only a
  *    handful, and the user would scroll through pages to fill one screen.
- * 4. **Sheet filters** — orientation, score, date window, sort.
+ * 4. **Sheet filters** — time window, sort.
  */
 object GalleryQuery {
 

@@ -58,7 +58,29 @@ class DownloadQueue(
     /** Last reported progress per post, used to throttle database writes. */
     private val lastReported = ConcurrentHashMap<Long, Int>()
 
-    /** Terminal outcomes, so the screen that started a download can report it. */
+    /**
+     * Posts a resume pass has already adopted in this process.
+     *
+     * The application resumes the queue at startup and the downloads screen resumes it on
+     * open, so two passes can overlap. A pass must not requeue a row an earlier pass is
+     * already working on - that would reset the progress of a running job - so each post is
+     * claimed once here. Entries are dropped in [runDownload]'s cleanup, together with the
+     * job, so a post that is re-queued later (retry) can be adopted again.
+     */
+    private val adopted = ConcurrentHashMap.newKeySet<Long>()
+
+    /**
+     * Terminal outcomes, so the screen that started a download can report it.
+     *
+     * `trySend`, never `send`. The queue is application-scoped and is resumed at process
+     * start (see [resumePending] and its caller in AppContainer), so a download can finish
+     * while no screen is listening - the user may be on the gallery, not the downloads
+     * screen. A buffered channel would accept those few events and then suspend the sender
+     * once it filled, leaving the download job stuck *after* its row was written: the row
+     * would say DONE while `jobs` still held a live entry, so a later resume would skip it.
+     * Dropping an event nobody is waiting for is the correct trade: the row is the source
+     * of truth, and events only ever decorate a message.
+     */
     private val events = Channel<Event>(Channel.BUFFERED)
 
     sealed interface Event {
@@ -72,9 +94,15 @@ class DownloadQueue(
      *
      * @param collectionId which gallery album to write into. Ignored (as a destination) if
      *   the post is already downloaded — the row keeps its existing collection.
+     * @param quality which rendition to fetch. Defaults to [ImageQuality.ORIGINAL], which is
+     *   what this queue saved before the option existed; callers pass the user's setting.
      * @return false when the post is already queued or already downloaded.
      */
-    suspend fun enqueue(post: Post, collectionId: Long): Boolean {
+    suspend fun enqueue(
+        post: Post,
+        collectionId: Long,
+        quality: ImageQuality = ImageQuality.ORIGINAL,
+    ): Boolean {
         val existing = dao.statusOf(post.id)
         if (existing != null) {
             val status = DownloadStatus.fromStorage(existing)
@@ -92,7 +120,14 @@ class DownloadQueue(
                 fileName = ImageDownloader.fileNameFor(post.id, post.fileExtension),
                 uri = "",
                 previewUrl = post.urls.preview,
-                sourceUrl = post.imageUrl(ImageQuality.ORIGINAL),
+                // The chosen rendition, resolved here rather than at download time. A post
+                // can be refreshed or evicted from the session before the transfer runs,
+                // and the row has to keep pointing at the file the user agreed to.
+                //
+                // The fallback chain in `imageUrl` covers the gaps: yande.re does not
+                // publish `jpeg_url`/`sample_url` for every post, and asking for JPEG on
+                // one of those yields the original instead of a blank URL.
+                sourceUrl = post.imageUrl(quality),
                 width = post.width,
                 height = post.height,
                 savedAt = System.currentTimeMillis(),
@@ -120,7 +155,7 @@ class DownloadQueue(
                     progress = 0,
                     error = "已取消",
                 )
-                events.send(Event.Cancelled(key))
+                emit(Event.Cancelled(key))
             }
         }
     }
@@ -138,17 +173,46 @@ class DownloadQueue(
     suspend fun nextEvent(): Event = events.receive()
 
     /**
+     * Publishes a terminal outcome without ever suspending.
+     *
+     * A full buffer means nobody has been reading events for a while - most likely the
+     * downloads screen is not on the stack - so the event has no audience and is dropped.
+     * Blocking here instead would strand the job mid-cleanup; see [events].
+     */
+    private fun emit(event: Event) {
+        events.trySend(event)
+    }
+
+    /**
      * Re-adopts rows left behind by a previous process.
      *
      * A row still marked RUNNING has no job attached after a restart, so it would otherwise
      * sit in the queue forever. Marking it PENDING and starting it again is what a user
      * expects after the app was killed mid-download.
+     *
+     * **Called from two places, on purpose.** The application calls it once at startup
+     * ([app.yandemobile.client.AppContainer]) so a download started from a grid - not the
+     * downloads screen - is picked up after the process was killed; without that, a row
+     * stayed RUNNING until the user happened to open the downloads screen, and the grid's
+     * tile spun forever. The downloads screen still calls it as a cheap safety net for the
+     * case where the startup pass lost a race with the queue being created.
+     *
+     * The two calls can therefore overlap. [adopted] is what keeps them from fighting:
+     * a post is requeued at most once per process, so the second pass cannot reset the
+     * progress of a job the first pass is already running. `start` is separately
+     * idempotent per post, so a duplicate job is never created either.
      */
     suspend fun resumePending() {
         dao.pending().forEach { row ->
-            if (row.downloadStatus == DownloadStatus.RUNNING) {
+            // Requeue at most once across every pass in this process. A row that is
+            // already adopted is either running now (so resetting it to PENDING would throw
+            // away its progress) or about to be started by the pass that claimed it.
+            val alreadyAdopted = !adopted.add(row.postId)
+            if (!alreadyAdopted && row.downloadStatus == DownloadStatus.RUNNING) {
                 dao.requeue(row.postId)
             }
+            // `start` refuses a post that already has a live job, so the second pass over
+            // a row the first pass is working on is a no-op rather than a duplicate.
             start(row.key)
         }
     }
@@ -156,11 +220,17 @@ class DownloadQueue(
     private fun start(key: DownloadKey) {
         if (jobs.containsKey(key.postId)) return
 
-        jobs[key.postId] = scope.launch {
+        val job = scope.launch {
             permits.withPermit {
                 runDownload(key)
             }
         }
+        jobs[key.postId] = job
+        // Released here rather than at the end of `runDownload`, because that tail is
+        // skipped when the job is cancelled - and a cancelled job is exactly the case a
+        // later retry needs to be adoptable again. This runs on every completion, normal or
+        // not, which is what keeps the set from growing for the life of the process.
+        job.invokeOnCompletion { adopted.remove(key.postId) }
     }
 
     private suspend fun runDownload(key: DownloadKey) {
@@ -207,7 +277,7 @@ class DownloadQueue(
                 // is the only ordering that satisfies both "cancel the favourite once the
                 // file is on disk" and "never cancel it optimistically".
                 onDownloadSucceeded(key.postId)
-                events.send(Event.Finished(key, outcome.displayName))
+                emit(Event.Finished(key, outcome.displayName))
             }
 
             is ImageDownloader.ProgressResult.Failure -> {
@@ -217,7 +287,7 @@ class DownloadQueue(
                     progress = 0,
                     error = outcome.message,
                 )
-                events.send(Event.Failed(key, outcome.message))
+                emit(Event.Failed(key, outcome.message))
             }
 
             ImageDownloader.ProgressResult.Cancelled -> {
@@ -227,7 +297,7 @@ class DownloadQueue(
                     progress = 0,
                     error = "已取消",
                 )
-                events.send(Event.Cancelled(key))
+                emit(Event.Cancelled(key))
             }
         }
 

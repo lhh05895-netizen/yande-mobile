@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.yandemobile.client.core.data.FavoriteArtist
 import app.yandemobile.client.core.data.FavoriteFolder
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.ImageQuality
@@ -99,6 +101,7 @@ import app.yandemobile.client.ui.theme.Spacing
 @Composable
 fun FavoriteRoute(
     onPostClick: (List<Post>, Int) -> Unit,
+    onArtistClick: (FavoriteArtist) -> Unit = {},
     modifier: Modifier = Modifier,
     /** Which rendition grid tiles request; comes from the user's setting. */
     gridQuality: ImageQuality = ImageQuality.SAMPLE,
@@ -122,6 +125,8 @@ fun FavoriteRoute(
         onSetDefaultFolder = viewModel::setDefaultFolder,
         onMessageShown = viewModel::consumeMessage,
         onPostClick = onPostClick,
+        onSelectCategory = viewModel::selectCategory,
+        onArtistClick = onArtistClick,
         modifier = modifier,
     )
 }
@@ -140,6 +145,9 @@ fun FavoriteScreen(
     onRemove: (Post) -> Unit,
     onMessageShown: () -> Unit,
     onPostClick: (List<Post>, Int) -> Unit,
+    onSelectCategory: (FavoriteCategory) -> Unit,
+    /** Opens an artist's detail screen; only reachable from the artist tab. */
+    onArtistClick: (FavoriteArtist) -> Unit = {},
     modifier: Modifier = Modifier,
     /** Quick download from a tile. */
     onDownload: (Post) -> Unit = {},
@@ -302,10 +310,18 @@ fun FavoriteScreen(
 
     // A jump only ever moves the scroll position here: favourites are entirely local, so
     // there is nothing to fetch and the full list is already in memory.
+    //
+    // The current post count is read through `rememberUpdatedState`, not captured from
+    // `uiState` directly. `LaunchedEffect(jumpBus)` is keyed on the bus, which never
+    // changes - so the collecting coroutine starts once, on the frame where the favourites
+    // list is still empty, and a plain `uiState.posts.size` would be frozen at 0 forever.
+    // `coerceIn(0, 0)` then pinned every jump to item 0, which is why "next page" did
+    // nothing from page 1 but appeared to work once the user had scrolled forward by hand.
+    val postCount by rememberUpdatedState(uiState.posts.size)
     LaunchedEffect(jumpBus) {
         jumpBus.requests.collect { target ->
             val index = indexOfPage(target)
-                .coerceIn(0, (uiState.posts.size - 1).coerceAtLeast(0))
+                .coerceIn(0, (postCount - 1).coerceAtLeast(0))
             gridState.scrollToItem(index)
         }
     }
@@ -332,6 +348,11 @@ fun FavoriteScreen(
         // this slot: the default host hugs the bottom edge, where the floating pager bar
         // and the navigation bar both sit, and it ended up drawn underneath the page control.
     ) { innerPadding ->
+        // `density` is the one already read above for the status-bar inset; the container
+        // height is a second `LocalWindowInfo` read, so it is resolved once here rather
+        // than at the single conversion site below.
+        val windowInfo = LocalWindowInfo.current
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -339,7 +360,7 @@ fun FavoriteScreen(
         ) {
             // How far the list drops while the header is on screen: both heights, because
             // the header occupies real space at the top rather than floating over it.
-            val headerShiftDp = with(LocalDensity.current) {
+            val headerShiftDp = with(density) {
                 statusBarInsetPx.toDp() + headerHeightPx.toDp()
             }
             val statusBarShift by animateDpAsState(
@@ -351,8 +372,8 @@ fun FavoriteScreen(
             // Where the message sits: a fraction of the window height rather than a fixed
             // dp, so it lands in the same band on a tall phone and a short one. Reads the
             // container size so a split-screen or foldable pane gets its own height.
-            val windowHeightDp = with(LocalDensity.current) {
-                LocalWindowInfo.current.containerSize.height.toDp()
+            val windowHeightDp = with(density) {
+                windowInfo.containerSize.height.toDp()
             }
             val messageTopPadding = (windowHeightDp * MESSAGE_TOP_FRACTION)
                 .coerceAtLeast(Spacing.xxl)
@@ -380,6 +401,21 @@ fun FavoriteScreen(
             ) {
                 when {
                     uiState.isLoading -> LoadingBox()
+
+                    // The artist side is checked first: its empties are different from the
+                    // picture side's, and a screen with no favourites but three followed
+                    // artists must not claim to be empty.
+                    uiState.category == FavoriteCategory.ARTISTS -> {
+                        if (uiState.isArtistEmpty) {
+                            EmptyView(message = EMPTY_ARTISTS_MESSAGE)
+                        } else {
+                            ArtistGrid(
+                                artists = uiState.artists,
+                                gridQuality = gridQuality,
+                                onArtistClick = onArtistClick,
+                            )
+                        }
+                    }
 
                     uiState.isEmpty -> EmptyView(
                         message = "还没有收藏。\n在图片详情页点击爱心即可收藏。",
@@ -477,19 +513,51 @@ fun FavoriteScreen(
                     windowInsets = HeaderBarWindowInsets,
                     // Painted with the header's own colour, not `surface`: see [headerBarColors].
                     colors = headerBarColors(),
-                    title = { Text("收藏（${uiState.allPosts.size}）") },
+                    // The title follows the visible tab. It used to be the picture count
+                    // unconditionally, so standing on the artist tab it read "收藏（0）"
+                    // while a row of artist cards filled the screen below - a number that
+                    // described the list the user was not looking at.
+                    title = {
+                        Text(
+                            when (uiState.category) {
+                                FavoriteCategory.PICTURES ->
+                                    "收藏（${uiState.allPosts.size}）"
+
+                                FavoriteCategory.ARTISTS ->
+                                    "作者收藏（${uiState.artistCount}）"
+                            }
+                        )
+                    },
                     actions = {
-                        IconButton(
-                            onClick = { showCreateFolder = true },
-                            modifier = Modifier.testTag(TAG_NEW_FOLDER),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = "新建收藏夹",
-                                modifier = Modifier.size(Sizes.icon),
-                            )
+                        // Folders belong to the picture collection; the artist side has no
+                        // equivalent, so the action is hidden rather than shown disabled.
+                        // Leaving it visible created a folder the user could not then find
+                        // - the folder strip is not drawn on the artist tab either.
+                        if (uiState.category == FavoriteCategory.PICTURES) {
+                            IconButton(
+                                onClick = { showCreateFolder = true },
+                                modifier = Modifier.testTag(TAG_NEW_FOLDER),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "新建收藏夹",
+                                    modifier = Modifier.size(Sizes.icon),
+                                )
+                            }
                         }
                     },
+                )
+
+                // Category switch: pictures versus artists. Sits inside the header rather
+                // than in the content so it collapses with the bar above it - it is
+                // navigation chrome, not something to keep on screen while examining an
+                // image - and it is always present, even on an empty collection, because
+                // the artist side may have entries while the picture side does not.
+                CategoryBar(
+                    selected = uiState.category,
+                    pictureCount = uiState.allPosts.size,
+                    artistCount = uiState.artistCount,
+                    onSelect = onSelectCategory,
                 )
 
                 // Part of the header, not of the content: the folder strip is navigation
@@ -500,7 +568,11 @@ fun FavoriteScreen(
                 // It is shown whenever there is something to show in it. Gating it on "has
                 // any favourite" made a folder the user had just created invisible until
                 // they also saved a post into it, which read as the creation having failed.
-                if (!uiState.isLoading) {
+                //
+                // Only on the picture side: folders and searching are concepts of the
+                // favourites grid. An artist collection has neither, so showing them there
+                // would offer controls that act on a list the user is not looking at.
+                if (!uiState.isLoading && uiState.category == FavoriteCategory.PICTURES) {
                     // One row: the folder chips, plus a search affordance at the end.
                     //
                     // The search box used to be a permanent row of its own, costing a full

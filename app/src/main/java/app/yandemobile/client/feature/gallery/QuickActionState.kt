@@ -1,6 +1,6 @@
 package app.yandemobile.client.feature.gallery
 
-import app.yandemobile.client.core.database.entity.DownloadEntity
+import app.yandemobile.client.core.database.entity.DownloadFlag
 import app.yandemobile.client.core.database.entity.DownloadStatus
 import app.yandemobile.client.feature.gallery.components.QuickDownloadState
 
@@ -23,18 +23,30 @@ data class QuickActionState(
 
     companion object {
         /** Download flags only; used where every tile is already a favourite. */
-        fun downloadsOnly(rows: List<DownloadEntity>): QuickActionState =
-            QuickActionState(downloads = ofDownloads(rows))
+        fun downloadsOnly(flags: List<DownloadFlag>): QuickActionState =
+            QuickActionState(downloads = ofFlags(flags))
 
-        /** Maps a download row onto what the tile's shortcut should draw. */
-        fun ofDownloads(rows: List<DownloadEntity>): Map<Long, QuickDownloadState> =
-            rows.associate { row ->
-                row.postId to when (row.downloadStatus) {
-                    DownloadStatus.DONE -> QuickDownloadState.DONE
-                    DownloadStatus.PENDING, DownloadStatus.RUNNING -> QuickDownloadState.RUNNING
-                    // Failed and cancelled fall back to idle so the button is tappable again.
-                    DownloadStatus.FAILED, DownloadStatus.CANCELLED -> QuickDownloadState.IDLE
-                }
-            }
+        /**
+         * Maps the projected download flags onto what the tile's shortcut should draw.
+         *
+         * Takes [DownloadFlag] rather than the full row on purpose. The four browsing grids
+         * used to map `List<DownloadEntity>` - which meant a `SELECT *` on every progress
+         * write, i.e. the whole downloads table re-mapped roughly twenty times per file, in
+         * four screens at once, to redraw a badge that had not changed. The projection
+         * (postId + status) is what lets `distinctUntilChanged` drop those emissions.
+         *
+         * The downloads screen keeps reading full rows directly; it draws progress and
+         * error text, and builds its own state rather than going through here.
+         */
+        fun ofFlags(flags: List<DownloadFlag>): Map<Long, QuickDownloadState> =
+            flags.associate { flag -> flag.postId to stateOf(flag.downloadStatus) }
+
+        /** The one place a stored status turns into a badge. */
+        private fun stateOf(status: DownloadStatus): QuickDownloadState = when (status) {
+            DownloadStatus.DONE -> QuickDownloadState.DONE
+            DownloadStatus.PENDING, DownloadStatus.RUNNING -> QuickDownloadState.RUNNING
+            // Failed and cancelled fall back to idle so the button is tappable again.
+            DownloadStatus.FAILED, DownloadStatus.CANCELLED -> QuickDownloadState.IDLE
+        }
     }
 }

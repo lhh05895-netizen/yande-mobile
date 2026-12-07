@@ -18,11 +18,13 @@ import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.database.entity.DownloadEntity
 import app.yandemobile.client.core.database.entity.DownloadKey
 import app.yandemobile.client.core.database.entity.DownloadStatus
+import app.yandemobile.client.core.util.DownloadedFileStore
 import app.yandemobile.client.core.util.GalleryFolderScanner
 import app.yandemobile.client.ui.components.PagerUiState
 import app.yandemobile.client.ui.components.pageCountOf
 import app.yandemobile.client.ui.components.pageOfIndex
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -209,9 +211,17 @@ class DownloadsViewModel(
      */
     private val favoriteIds = MutableStateFlow<Set<Long>>(emptySet())
 
-    /** Existing `Pictures/` sub-folders, loaded on demand for the create dialog. */
+        /** Existing `Pictures/` sub-folders, loaded on demand for the create dialog. */
     private val galleryFolders = MutableStateFlow<List<String>>(emptyList())
     private val isLoadingFolders = MutableStateFlow(false)
+
+    /**
+     * The gallery reconcile pass currently in flight, if any.
+     *
+     * Held as a job rather than a boolean so the guard releases itself the moment the pass
+     * ends, whether it succeeded, threw or was cancelled with the ViewModel.
+     */
+    private var reconcileJob: Job = Job().apply { complete() }
 
     val uiState: StateFlow<DownloadsUiState> = combine(
         repository.observeDownloads(),
@@ -288,7 +298,12 @@ class DownloadsViewModel(
             favorites.observeFavoriteIds().collect { favoriteIds.value = it }
         }
 
-        // Re-adopts anything a previous process left half-done.
+        // Safety net for the startup pass in AppContainer, which is what normally adopts
+        // rows a killed process left behind. Kept because this screen is where the user
+        // goes to look at a stuck download: if that first pass somehow did not run (a
+        // container created before the application finished wiring, or a row that only
+        // became PENDING later), opening this screen still recovers it. Idempotent - the
+        // queue serialises concurrent calls and `start` refuses a job that is already live.
         viewModelScope.launch { repository.resumePending() }
     }
 
@@ -385,10 +400,44 @@ class DownloadsViewModel(
         }
     }
 
-    fun removeRecord(entity: DownloadEntity) {
+    /**
+     * Deletes a download from the app **and** from the phone.
+     *
+     * The message reports what actually happened to the file rather than claiming success
+     * unconditionally: an image the user re-saved or moved is no longer ours to remove, and
+     * silently pretending it was deleted would leave them believing the bytes were freed.
+     */
+    fun deleteDownload(entity: DownloadEntity) {
         viewModelScope.launch {
-            repository.removeRecord(entity.key)
-            message.value = "已从列表移除"
+            message.value = when (repository.deleteDownload(entity)) {
+                DownloadedFileStore.DeleteOutcome.DELETED -> "已删除下载"
+                DownloadedFileStore.DeleteOutcome.NOT_PERMITTED ->
+                    "已从列表移除，但文件无权删除，请到相册手动删除"
+
+                DownloadedFileStore.DeleteOutcome.ALREADY_GONE -> "已从列表移除（文件已不存在）"
+            }
+        }
+    }
+
+    /**
+     * Drops rows whose image has been deleted from the phone's gallery.
+     *
+     * Called when the screen opens. Android offers no callback for a deletion made outside
+     * the app, so the two sides are reconciled at the one moment the mismatch is visible.
+     * Silent on purpose when nothing changed — a message on every visit would train the user
+     * to ignore it.
+     */
+    fun reconcileWithDevice() {
+        // Collapses concurrent calls: the screen drives this from ON_START, which fires
+        // again on every rotation and on any return from the background, and a second pass
+        // would re-open every file while the first is still walking the table.
+        if (!reconcileJob.isActive) {
+            reconcileJob = viewModelScope.launch {
+                val removed = repository.reconcileWithDevice()
+                if (removed > 0) {
+                    message.value = "已同步：$removed 张图片已在手机中删除"
+                }
+            }
         }
     }
 

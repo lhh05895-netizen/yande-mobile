@@ -2,6 +2,7 @@ package app.yandemobile.client.feature.downloads
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +82,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -90,6 +94,7 @@ import app.yandemobile.client.core.data.DownloadCollection
 import app.yandemobile.client.core.data.DownloadCollectionRepository
 import app.yandemobile.client.core.database.entity.DownloadEntity
 import app.yandemobile.client.core.database.entity.DownloadStatus
+import app.yandemobile.client.feature.favorite.SegmentedBar
 import app.yandemobile.client.ui.components.CHROME_MOVE_MILLIS
 import app.yandemobile.client.ui.components.CollapsingTopHeader
 import app.yandemobile.client.ui.components.EmptyView
@@ -126,6 +131,22 @@ fun DownloadsRoute(
         viewModel.consumeMessage()
     }
 
+    // Re-reconcile whenever this screen comes back into view, not just on first creation.
+    //
+    // The ViewModel outlives a trip to another tab, so an `init`-only pass would leave the
+    // list stale for the most common flow of all: open the gallery app, delete a picture,
+    // come back and reopen this screen. Driven off the lifecycle rather than a plain
+    // LaunchedEffect so a screen that stays in the back stack does not re-probe every file
+    // each time the activity is resumed for an unrelated reason.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) viewModel.reconcileWithDevice()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     DownloadsScreen(
         uiState = uiState,
         snackbarHostState = snackbarHostState,
@@ -139,7 +160,7 @@ fun DownloadsRoute(
         onOpen = { entity -> viewModel.openInGallery(context, entity) },
         onCancel = viewModel::cancel,
         onRetry = viewModel::retry,
-        onRemoveRecord = viewModel::removeRecord,
+        onDeleteDownload = viewModel::deleteDownload,
         modifier = modifier,
     )
 }
@@ -167,7 +188,8 @@ fun DownloadsScreen(
     onOpen: (DownloadEntity) -> Unit,
     onCancel: (DownloadEntity) -> Unit,
     onRetry: (DownloadEntity) -> Unit,
-    onRemoveRecord: (DownloadEntity) -> Unit,
+    /** Deletes the row **and** the image on the device. */
+    onDeleteDownload: (DownloadEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Collection management is modal and lives above the content so it survives tab swaps.
@@ -234,12 +256,19 @@ fun DownloadsScreen(
 
     // A jump moves the active tab's scroll position. Downloads are local, so the list is
     // already complete and nothing needs fetching.
+    //
+    // The list size and the active tab are read through `rememberUpdatedState` rather than
+    // captured from `uiState`. This effect is keyed on the bus, so it starts once - on the
+    // frame before any downloads have loaded - and a captured `visible.size` would stay 0
+    // forever, pinning every jump to the first item. Same reasoning as the favourites grid.
     val jumpBus = LocalPagerJumpBus.current
+    val visibleCount by rememberUpdatedState(uiState.visible.size)
+    val activeTab by rememberUpdatedState(uiState.selectedTab)
     LaunchedEffect(jumpBus) {
         jumpBus.requests.collect { target ->
             val index = indexOfPage(target)
-                .coerceIn(0, (uiState.visible.size - 1).coerceAtLeast(0))
-            when (uiState.selectedTab) {
+                .coerceIn(0, (visibleCount - 1).coerceAtLeast(0))
+            when (activeTab) {
                 DownloadTab.ACTIVE -> activeState.scrollToItem(index)
                 DownloadTab.DONE -> doneState.scrollToItem(index)
                 DownloadTab.FAILED -> failedState.scrollToItem(index)
@@ -327,7 +356,7 @@ fun DownloadsScreen(
                             favoriteIds = uiState.favoriteIds,
                             rescueSpaceDp = rescueSpaceDp,
                             onOpen = onOpen,
-                            onRemoveRecord = onRemoveRecord,
+                            onDeleteDownload = onDeleteDownload,
                         )
 
                         DownloadTab.ACTIVE -> ActiveList(
@@ -340,7 +369,7 @@ fun DownloadsScreen(
                             items = uiState.visible,
                             state = failedState,
                             onRetry = onRetry,
-                            onRemoveRecord = onRemoveRecord,
+                            onDeleteDownload = onDeleteDownload,
                         )
                     }
                 }
@@ -420,27 +449,24 @@ fun DownloadsScreen(
                 // immersive - two stacked strips of chrome survived a scroll that was
                 // supposed to clear the screen for the downloads themselves.
                 //
-                // Only shown once there is something to split up: three tabs over an empty
-                // screen look broken.
+                // Only shown once there is something to split up: three segments over an
+                // empty screen look broken.
+                //
+                // Drawn with the same segmented control the favourites screen uses. A
+                // Material `PrimaryTabRow` was here before, which put an underline across
+                // the width and spread the labels to the edges; the two screens switch
+                // between sibling lists in exactly the same way, so they should not draw
+                // that switch with two different visual languages.
                 if (!uiState.isLoading && !uiState.isCollectionEmpty) {
-                    PrimaryTabRow(
-                        selectedTabIndex = DownloadTab.entries.indexOf(uiState.selectedTab),
+                    SegmentedBar(
+                        options = DownloadTab.entries,
+                        selected = uiState.selectedTab,
+                        label = { it.label },
+                        count = { uiState.countOf(it) },
+                        onSelect = onSelectTab,
                         modifier = Modifier.testTag(TAG_DOWNLOAD_TABS),
-                    ) {
-                        DownloadTab.entries.forEach { tab ->
-                            val count = uiState.countOf(tab)
-                            Tab(
-                                selected = uiState.selectedTab == tab,
-                                onClick = { onSelectTab(tab) },
-                                text = {
-                                    Text(
-                                        text = if (count > 0) "${tab.label} $count" else tab.label,
-                                    )
-                                },
-                                modifier = Modifier.testTag("download_tab_${tab.name}"),
-                            )
-                        }
-                    }
+                        testTag = { "download_tab_${it.name}" },
+                    )
                 }
             }
 
@@ -884,7 +910,7 @@ private fun DoneGrid(
     /** Extra trailing scroll space while the header is hidden, so it can be summoned back. */
     rescueSpaceDp: Dp = 0.dp,
     onOpen: (DownloadEntity) -> Unit,
-    onRemoveRecord: (DownloadEntity) -> Unit,
+    onDeleteDownload: (DownloadEntity) -> Unit,
 ) {
     if (items.isEmpty()) {
         EmptyView("还没有下载完成的图片")
@@ -979,12 +1005,15 @@ private fun DoneGrid(
                         .size(BADGE_SIZE)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable { onRemoveRecord(entity) }
+                        .clickable { onDeleteDownload(entity) }
                         .testTag("download_remove_${entity.postId}"),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Delete,
-                        contentDescription = "从列表移除",
+                        // "From device", not "from list": the button now removes the
+                        // image itself, and a label that understated it would be worse
+                        // than the accidental deletion it invites.
+                        contentDescription = "从手机删除",
                         tint = Color.White,
                         modifier = Modifier.size(BADGE_ICON_SIZE),
                     )
@@ -1036,7 +1065,7 @@ private fun FailedList(
     items: List<DownloadEntity>,
     state: LazyListState,
     onRetry: (DownloadEntity) -> Unit,
-    onRemoveRecord: (DownloadEntity) -> Unit,
+    onDeleteDownload: (DownloadEntity) -> Unit,
 ) {
     if (items.isEmpty()) {
         EmptyView("没有失败的下载")
@@ -1096,10 +1125,10 @@ private fun FailedList(
                         )
                     }
 
-                    IconButton(onClick = { onRemoveRecord(entity) }) {
+                    IconButton(onClick = { onDeleteDownload(entity) }) {
                         Icon(
                             imageVector = Icons.Filled.Delete,
-                            contentDescription = "移除",
+                            contentDescription = "删除记录",
                             modifier = Modifier.size(Sizes.iconSmall),
                         )
                     }

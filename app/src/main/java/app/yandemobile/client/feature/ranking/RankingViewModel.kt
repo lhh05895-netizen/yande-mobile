@@ -98,11 +98,12 @@ class RankingViewModel(
             }
         }
         viewModelScope.launch {
-            downloads.observeDownloads().collect { rows ->
+            // Flags only, not full rows - see DownloadRepository.observeDownloadFlags.
+            downloads.observeDownloadFlags().collect { flags ->
                 _uiState.update {
                     it.copy(
                         quickActions = it.quickActions.copy(
-                            downloads = QuickActionState.ofDownloads(rows),
+                            downloads = QuickActionState.ofFlags(flags),
                         ),
                     )
                 }
@@ -175,15 +176,19 @@ class RankingViewModel(
 
     /** Quick download; destination follows the default collection in settings. */
     fun download(post: Post) {
-        viewModelScope.launch { downloads.enqueue(post, settings.downloadCollection.first()) }
+        viewModelScope.launch {
+            val collectionId = settings.downloadCollection.first()
+            downloads.enqueue(post, collectionId, quality = settings.downloadQuality.first())
+        }
     }
 
     /** Quick download into an explicitly chosen collection. */
     fun downloadInto(post: Post, collectionId: Long) {
         viewModelScope.launch {
-            // Choosing here also sets the default for plain taps.
-            settings.setDownloadCollection(collectionId)
-            val accepted = downloads.enqueue(post, collectionId)
+            // Deliberately not saved as the default: this picker is a per-download override.
+            // The default is set from the downloads screen or settings, where it is an
+            // explicit action rather than a side effect of saving one image.
+            val accepted = downloads.enqueue(post, collectionId, quality = settings.downloadQuality.first())
             if (!accepted && downloads.isDownloaded(post.id)) {
                 // Already on disk: re-file rather than write a second copy.
                 downloads.moveToCollection(post.id, collectionId)
@@ -194,8 +199,9 @@ class RankingViewModel(
     fun createCollectionAndDownload(post: Post, name: String) {
         viewModelScope.launch {
             collections.createCollection(name).onSuccess { id ->
-                settings.setDownloadCollection(id)
-                val accepted = downloads.enqueue(post, id)
+                // Deliberately not saved as the default: creating a collection from this
+                // picker is a per-download override, not an explicit default change.
+                val accepted = downloads.enqueue(post, id, quality = settings.downloadQuality.first())
                 if (!accepted && downloads.isDownloaded(post.id)) {
                     downloads.moveToCollection(post.id, id)
                 }

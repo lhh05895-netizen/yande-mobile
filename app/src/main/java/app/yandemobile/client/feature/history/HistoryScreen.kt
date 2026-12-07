@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -213,7 +213,11 @@ fun HistoryScreen(
                     verticalItemSpacing = Spacing.sm,
                     horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 ) {
-                    items(items = uiState.posts, key = { it.id }) { post ->
+                    // Indexed rather than `items`: the tile needs its own position to hand
+                    // to the pager, and `indexOf(post)` was both a linear scan per tap and
+                    // wrong for duplicate content - it returns the first equal element, so
+                    // a post appearing twice would have opened the earlier one.
+                    itemsIndexed(items = uiState.posts, key = { _, post -> post.id }) { index, post ->
                         PostCard(
                             post = post,
                             quality = gridQuality,
@@ -224,7 +228,7 @@ fun HistoryScreen(
                             onDownload = { onDownload(post) },
                             onDownloadLongPress = { pendingDownload = post },
                             onClick = {
-                                onPostClick(uiState.posts, uiState.posts.indexOf(post))
+                                onPostClick(uiState.posts, index)
                             },
                             // Long press drops the single entry. Clearing everything lives
                             // in the app bar, so the two scopes stay clearly separate.

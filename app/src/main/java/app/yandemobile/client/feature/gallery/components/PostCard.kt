@@ -224,11 +224,6 @@ fun PostCard(
                 }
             }
         }
-
-        Badge(
-            text = post.score.toString(),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
-        )
     }
 }
 

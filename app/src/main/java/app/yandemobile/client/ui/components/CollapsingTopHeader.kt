@@ -12,6 +12,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
@@ -169,9 +170,27 @@ fun StatusBarScrim(
     // need a lighter-to-darker counterweight, on a dark theme they are light and need the
     // opposite. Getting this backwards makes the clock vanish in exactly the cases the scrim
     // was added for.
-    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val tint = if (light) Color.Black else Color.White
-    val peak = if (light) 0.38f else 0.28f
+    val background = MaterialTheme.colorScheme.background
+
+    // Resolved once per theme colour, not once per draw. `luminance()` is a few arithmetic
+    // ops and the brush allocates a list, which is tolerable in composition but was being
+    // re-evaluated on every recomposition of every screen that carries a header - and the
+    // gradient itself was rebuilt inside `drawWithContent`, i.e. on every frame the scrim
+    // was invalidated. Both are pure functions of the theme, so they are keyed on it.
+    val brush = remember(background) {
+        val light = background.luminance() > 0.5f
+        val tint = if (light) Color.Black else Color.White
+        val peak = if (light) 0.38f else 0.28f
+        Brush.verticalGradient(
+            // Three stops, the last fully transparent: the fade is spread over the
+            // strip so no single row is ever much darker than the one above it.
+            colors = listOf(
+                tint.copy(alpha = peak),
+                tint.copy(alpha = peak * 0.4f),
+                Color.Transparent,
+            ),
+        )
+    }
 
     Box(
         modifier = modifier
@@ -179,17 +198,7 @@ fun StatusBarScrim(
             .windowInsetsTopHeight(WindowInsets.statusBars)
             .drawWithContent {
                 drawContent()
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        // Three stops, the last fully transparent: the fade is spread over the
-                        // strip so no single row is ever much darker than the one above it.
-                        colors = listOf(
-                            tint.copy(alpha = peak),
-                            tint.copy(alpha = peak * 0.4f),
-                            Color.Transparent,
-                        ),
-                    ),
-                )
+                drawRect(brush = brush)
             },
     )
 }
