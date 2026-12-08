@@ -1,7 +1,6 @@
 package app.yandemobile.client.feature.downloads
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -106,8 +105,11 @@ import app.yandemobile.client.ui.components.MessageHost
 import app.yandemobile.client.ui.components.MessageHostAlignment
 import app.yandemobile.client.ui.components.PAGER_PAGE_SIZE
 import app.yandemobile.client.ui.components.headerOffset
+import app.yandemobile.client.ui.components.headerShownFraction
+import app.yandemobile.client.ui.components.headerTranslation
 import app.yandemobile.client.ui.components.indexOfPage
 import app.yandemobile.client.ui.components.rememberChromeHidden
+import app.yandemobile.client.ui.components.rememberHeaderHideFraction
 import app.yandemobile.client.ui.components.rememberVisiblePage
 import app.yandemobile.client.ui.components.scrollOffsetOf
 import app.yandemobile.client.ui.navigation.LocalPagerJumpBus
@@ -315,11 +317,14 @@ fun DownloadsScreen(
             val headerShiftDp = with(LocalDensity.current) {
                 statusBarInsetPx.toDp() + headerHeightPx.toDp()
             }
-            val statusBarShift by animateDpAsState(
-                targetValue = if (chromeHidden) 0.dp else headerShiftDp,
-                animationSpec = tween(durationMillis = CHROME_MOVE_MILLIS),
-                label = "gridStatusBarShift",
-            )
+            // One animated fraction drives BOTH the bar's travel and the lists' drop - see
+            // [rememberHeaderHideFraction]. Animating them separately left a window in which
+            // the bar had already left but the content had not yet moved up, which is where
+            // tiles showed through where the chrome should have been.
+            val hideFraction by rememberHeaderHideFraction(chromeHidden)
+
+            // Content: the full shift while shown, collapsing to nothing as the bar leaves.
+            val statusBarShift = headerShiftDp * headerShownFraction(hideFraction)
 
             // Trailing scroll space granted only while the header is away, so a collection
             // that exactly fills the screen still has an upward gesture available to bring
@@ -385,7 +390,13 @@ fun DownloadsScreen(
                 .offset {
                     IntOffset(
                         x = 0,
-                        y = headerOffset(chromeHidden, headerHeightPx, statusBarInsetPx),
+                        // Same fraction as the lists' drop above, so the bar and the content
+                        // move as one surface instead of the bar snapping away first.
+                        y = headerTranslation(
+                            hideFraction = hideFraction,
+                            headerHeightPx = headerHeightPx,
+                            statusBarInsetPx = statusBarInsetPx,
+                        ),
                     )
                 },
         ) {

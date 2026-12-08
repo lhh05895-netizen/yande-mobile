@@ -91,6 +91,13 @@ data class AppSettingsUiState(
      * removed. Null when nothing was cleaned up, so there is nothing to say.
      */
     val exclusiveCleanupNotice: String? = null,
+    /**
+     * Whether followed artists are polled for new works.
+     *
+     * Off on a fresh install: each check is one request per followed artist, so it is a
+     * cost the user has to opt into. See [SettingsRepository.checkArtistUpdates].
+     */
+    val checkArtistUpdates: Boolean = false,
 ) {
     val downloadCollectionName: String
         get() = downloadCollections.firstOrNull { it.id == downloadCollectionId }?.name ?: "默认"
@@ -177,6 +184,8 @@ class ThemeViewModel(
             // Reported through the same state rather than a separate channel: the settings
             // screen already renders snackbars from here.
             state.copy(exclusiveCleanupNotice = notice)
+        }.combine(settings.checkArtistUpdates) { state, enabled ->
+            state.copy(checkArtistUpdates = enabled)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -241,6 +250,11 @@ class ThemeViewModel(
             val change = favoriteDownloadGate.setExclusive(enabled)
             exclusiveNotice.value = if (change.purged > 0) EXCLUSIVE_CLEANUP_NOTICE else null
         }
+    }
+
+    /** Turns the artist update check on or off. */
+    fun setCheckArtistUpdates(enabled: Boolean) {
+        viewModelScope.launch { settings.setCheckArtistUpdates(enabled) }
     }
 
     /** Clears the one-shot cleanup notice once it has been shown. */

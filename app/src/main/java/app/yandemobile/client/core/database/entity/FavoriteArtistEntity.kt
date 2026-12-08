@@ -77,4 +77,19 @@ data class FavoriteArtistEntity(
     val totalWorks: Long = 0,
     /** When the artist was saved; newest first, matching the favourites grid's ordering. */
     val savedAt: Long,
+    /**
+     * [totalWorks] as it stood the last time the user opened this artist's works.
+     *
+     * The whole update-detection mechanism rests on this one column. [totalWorks] is the
+     * site's live figure, re-read whenever the artist tab is opened; this is the snapshot of
+     * it the user has actually seen. `totalWorks > lastSeenWorks` therefore means "works
+     * have appeared since I last looked", which is exactly what the cover badge reports.
+     *
+     * It is advanced only by the detail screen, not by the polling check: marking seen on the
+     * strength of having *queried* would clear the badge in the same breath as discovering
+     * it. Zero means "never recorded", which for a row saved before this column existed is
+     * treated as unknown rather than as "zero works seen" - see
+     * [app.yandemobile.client.core.data.FavoriteArtist.hasUpdate].
+     */
+    val lastSeenWorks: Long = 0,
 )

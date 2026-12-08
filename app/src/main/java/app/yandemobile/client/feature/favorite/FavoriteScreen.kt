@@ -1,7 +1,5 @@
 package app.yandemobile.client.feature.favorite
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
@@ -89,9 +87,12 @@ import app.yandemobile.client.ui.components.PagerUiState
 import app.yandemobile.client.ui.components.indexOfPage
 import app.yandemobile.client.ui.components.pageCountOf
 import app.yandemobile.client.ui.components.rememberChromeHidden
+import app.yandemobile.client.ui.components.rememberHeaderHideFraction
 import app.yandemobile.client.ui.components.rememberVisiblePage
 import app.yandemobile.client.ui.components.scrollOffsetOf
 import app.yandemobile.client.ui.components.headerOffset
+import app.yandemobile.client.ui.components.headerShownFraction
+import app.yandemobile.client.ui.components.headerTranslation
 import app.yandemobile.client.ui.components.MESSAGE_TOP_FRACTION
 import app.yandemobile.client.ui.components.MessageHost
 import app.yandemobile.client.ui.components.MessageHostAlignment
@@ -395,11 +396,14 @@ fun FavoriteScreen(
             val headerShiftDp = with(density) {
                 statusBarInsetPx.toDp() + headerHeightPx.toDp()
             }
-            val statusBarShift by animateDpAsState(
-                targetValue = if (chromeHidden) 0.dp else headerShiftDp,
-                animationSpec = tween(durationMillis = CHROME_MOVE_MILLIS),
-                label = "gridStatusBarShift",
-            )
+            // One animated fraction drives BOTH the bar's travel and the list's drop - see
+            // [rememberHeaderHideFraction]. Animating them separately left a window in which
+            // the bar had already left but the content had not yet moved up, which is where
+            // tiles showed through where the chrome should have been.
+            val hideFraction by rememberHeaderHideFraction(chromeHidden)
+
+            // Content: the full shift while shown, collapsing to nothing as the bar leaves.
+            val statusBarShift = headerShiftDp * headerShownFraction(hideFraction)
 
             // Where the message sits: a fraction of the window height rather than a fixed
             // dp, so it lands in the same band on a tall phone and a short one. Reads the
@@ -534,7 +538,13 @@ fun FavoriteScreen(
                     .offset {
                         IntOffset(
                             x = 0,
-                            y = headerOffset(chromeHidden, headerHeightPx, statusBarInsetPx),
+                            // Same fraction as the list's drop above, so the bar and the grid
+                            // move as one surface instead of the bar snapping away first.
+                            y = headerTranslation(
+                                hideFraction = hideFraction,
+                                headerHeightPx = headerHeightPx,
+                                statusBarInsetPx = statusBarInsetPx,
+                            ),
                         )
                     },
             ) {

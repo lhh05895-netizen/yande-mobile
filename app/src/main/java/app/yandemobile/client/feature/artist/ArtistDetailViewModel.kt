@@ -7,17 +7,29 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.yandemobile.client.YandeApplication
 import app.yandemobile.client.core.data.ArtistRepository
+import app.yandemobile.client.core.data.DownloadCollection
+import app.yandemobile.client.core.data.DownloadCollectionRepository
+import app.yandemobile.client.core.data.DownloadRepository
 import app.yandemobile.client.core.data.FavoriteArtist
+import app.yandemobile.client.core.data.FavoriteDownloadGate
+import app.yandemobile.client.core.data.FavoriteFolder
+import app.yandemobile.client.core.data.FavoriteRepository
+import app.yandemobile.client.core.data.FavoriteRequest
 import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.data.PostRepository
+import app.yandemobile.client.core.data.SettingsRepository
+import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
+import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.network.ApiErrors
+import app.yandemobile.client.feature.gallery.QuickActionState
 import app.yandemobile.client.ui.components.PagerUiState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -66,6 +78,31 @@ data class ArtistDetailUiState(
     val message: String? = null,
     /** Id of the post whose cover-picker is open, or null. */
     val coverPickerOpen: Boolean = false,
+    /**
+     * Favourite and download state for the works grid's tile shortcuts.
+     *
+     * Merged into this state rather than threaded through the paging state because both live
+     * in their own tables: one database change then recomposes only the tiles whose flag
+     * actually flipped. Same arrangement as the gallery and favourites grids.
+     */
+    val quickActions: QuickActionState = QuickActionState(),
+    /**
+     * Destinations for the long-press pickers on a work's tile.
+     *
+     * Watched rather than fetched on demand so a folder or collection created on another
+     * screen is offered here without a restart.
+     */
+    val favoriteFolders: List<FavoriteFolder> = emptyList(),
+    val downloadCollections: List<DownloadCollection> = emptyList(),
+    /** Collection a plain download tap will land in, ticked by the picker. */
+    val downloadCollectionId: Long = DownloadCollectionEntity.DEFAULT_COLLECTION_ID,
+    /**
+     * Folder a tile is currently filed under, ticked by the picker.
+     *
+     * Defaults to the built-in folder rather than null: the sheet requires a real id to tick,
+     * and "not yet filed" and "filed in the default folder" are the same thing to the user.
+     */
+    val favoriteCurrentFolderId: Long = FavoriteFolderEntity.DEFAULT_FOLDER_ID,
 ) {
     val isEmpty: Boolean get() = posts.isEmpty() && !isLoading && errorMessage == null
 
@@ -170,6 +207,11 @@ class ArtistDetailViewModel(
     private val artists: ArtistRepository,
     private val repository: PostRepository,
     private val session: GallerySession,
+    private val favorites: FavoriteRepository,
+    private val favoriteGate: FavoriteDownloadGate,
+    private val downloads: DownloadRepository,
+    private val collections: DownloadCollectionRepository,
+    private val settings: SettingsRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -201,7 +243,200 @@ class ArtistDetailViewModel(
                 _uiState.update { it.copy(artist = artist) }
             }
         }
+
+        // Favourite and download state live in their own tables, so they are merged into
+        // the UI state here rather than threaded through the paging state. Same arrangement
+        // as the gallery grid: one database change then recomposes only the tiles whose flag
+        // actually flipped.
+        viewModelScope.launch {
+            favorites.observeFavoriteIds().collect { ids ->
+                _uiState.update {
+                    it.copy(quickActions = it.quickActions.copy(favoriteIds = ids))
+                }
+            }
+        }
+        viewModelScope.launch {
+            // Flags only, not full rows: progress writes re-emit the whole downloads table,
+            // and this grid only ever draws a two-state badge.
+            downloads.observeDownloadFlags().collect { flags ->
+                _uiState.update {
+                    it.copy(
+                        quickActions = it.quickActions.copy(
+                            downloads = QuickActionState.ofFlags(flags),
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Destinations for the two long-press pickers on a tile. Watched rather than fetched
+        // on demand so a folder or collection created on another screen is offered here
+        // without a restart.
+        viewModelScope.launch {
+            favorites.observeFolders().collect { all ->
+                _uiState.update { it.copy(favoriteFolders = all) }
+            }
+        }
+        viewModelScope.launch {
+            collections.observeCollections().collect { all ->
+                _uiState.update { it.copy(downloadCollections = all) }
+            }
+        }
+        viewModelScope.launch {
+            // The destination a plain download tap will land in, so the picker can tick it.
+            settings.downloadCollection.collect { id ->
+                _uiState.update { it.copy(downloadCollectionId = id) }
+            }
+        }
+
         loadFirstPage()
+    }
+
+    // --- Tile shortcuts ---------------------------------------------------
+
+    /**
+     * Toggles the heart on one of this artist's works.
+     *
+     * The heart is the same affordance it is everywhere else in the app, so it goes through
+     * [FavoriteDownloadGate] rather than writing to the favourites table directly: that gate
+     * owns the invariant that a post is either a favourite or a download, never both, and a
+     * post that is already on disk must be refused here no matter which grid the tile sits
+     * in.
+     */
+    fun toggleFavorite(post: Post) {
+        viewModelScope.launch {
+            // A filled heart means "remove": that direction is always allowed, so it is
+            // taken first rather than being replayed through the save path.
+            if (_uiState.value.quickActions.isFavorite(post.id)) {
+                favoriteGate.unfavorite(post)
+                return@launch
+            }
+
+            when (favoriteGate.favorite(post)) {
+                FavoriteRequest.Saved -> Unit
+                FavoriteRequest.RejectedDownloaded ->
+                    _uiState.update { it.copy(message = BLOCKED_DOWNLOADED_MESSAGE) }
+
+                FavoriteRequest.RejectedDownloading ->
+                    _uiState.update { it.copy(message = BLOCKED_DOWNLOADING_MESSAGE) }
+            }
+        }
+    }
+
+    /**
+     * Queues one of this artist's works for download.
+     *
+     * Reads the destination from settings at tap time rather than caching it, so changing the
+     * default collection takes effect without rebuilding this ViewModel.
+     */
+    fun download(post: Post) {
+        viewModelScope.launch {
+            val collectionId = settings.downloadCollection.first()
+            val accepted = downloads.enqueue(
+                post,
+                collectionId,
+                quality = settings.downloadQuality.first(),
+            )
+            if (!accepted) _uiState.update { it.copy(message = DOWNLOAD_REJECTED_MESSAGE) }
+        }
+    }
+
+    // --- Long-press pickers ------------------------------------------------
+    //
+    // The same four actions the gallery grid offers, so a work's tile behaves identically
+    // wherever it is found. Each pair is "file into [existing]" and "make a new one and file
+    // into that", for the two destinations a tile can have.
+
+    /**
+     * Favourites one of this artist's works into a specific folder.
+     *
+     * Idempotent rather than a toggle: the gesture means "file this here", and
+     * un-favouriting because the post happened to already be saved would be the opposite of
+     * what was asked.
+     */
+    fun favoriteInto(post: Post, folderId: Long) {
+        viewModelScope.launch {
+            // Choosing a folder in the picker also makes it the default, so the next plain
+            // tap saves here without the picker. The picker ticks the default, so this is
+            // also what keeps the tick and the stored preference from drifting apart.
+            settings.setFavoriteFolder(folderId)
+
+            if (!_uiState.value.quickActions.isFavorite(post.id)) {
+                when (favoriteGate.favorite(post)) {
+                    FavoriteRequest.Saved -> Unit
+
+                    FavoriteRequest.RejectedDownloaded -> {
+                        _uiState.update { it.copy(message = BLOCKED_DOWNLOADED_MESSAGE) }
+                        return@launch
+                    }
+
+                    FavoriteRequest.RejectedDownloading -> {
+                        _uiState.update { it.copy(message = BLOCKED_DOWNLOADING_MESSAGE) }
+                        return@launch
+                    }
+                }
+            }
+            favorites.moveToFolder(post.id, folderId)
+        }
+    }
+
+    /** Creates a favourites folder and files one of this artist's works into it. */
+    fun createFolderAndFavorite(post: Post, name: String) {
+        viewModelScope.launch {
+            favorites.createFolder(name)
+                .onSuccess { folderId ->
+                    // A brand-new folder the user just aimed a save at is what they want next
+                    // time too, so it becomes the default alongside the save.
+                    settings.setFavoriteFolder(folderId)
+                    if (!_uiState.value.quickActions.isFavorite(post.id)) {
+                        if (favoriteGate.favorite(post) != FavoriteRequest.Saved) {
+                            _uiState.update { it.copy(message = BLOCKED_DOWNLOADED_MESSAGE) }
+                            return@onSuccess
+                        }
+                    }
+                    favorites.moveToFolder(post.id, folderId)
+                }
+        }
+    }
+
+    /** Queues one of this artist's works into an explicitly chosen collection. */
+    fun downloadInto(post: Post, collectionId: Long) {
+        viewModelScope.launch {
+            // Deliberately not saved as the default: this picker is a per-download override.
+            val accepted = downloads.enqueue(
+                post,
+                collectionId,
+                quality = settings.downloadQuality.first(),
+            )
+            if (!accepted) {
+                // Already on disk: re-file the existing copy rather than writing a second
+                // one. That is what picking a collection means once the file exists.
+                if (downloads.isDownloaded(post.id)) {
+                    downloads.moveToCollection(post.id, collectionId)
+                } else {
+                    _uiState.update { it.copy(message = DOWNLOAD_REJECTED_MESSAGE) }
+                }
+            }
+        }
+    }
+
+    /** Creates a download collection and queues one of this artist's works into it. */
+    fun createCollectionAndDownload(post: Post, name: String) {
+        viewModelScope.launch {
+            collections.createCollection(name)
+                .onSuccess { id ->
+                    // Not saved as the default: creating a collection here is a
+                    // per-download override, not an explicit default change.
+                    val accepted = downloads.enqueue(
+                        post,
+                        id,
+                        quality = settings.downloadQuality.first(),
+                    )
+                    if (!accepted && downloads.isDownloaded(post.id)) {
+                        downloads.moveToCollection(post.id, id)
+                    }
+                }
+        }
     }
 
     // --- Paging -----------------------------------------------------------
@@ -443,6 +678,28 @@ class ArtistDetailViewModel(
      * the grid for a count nobody asked for would be noise. The pager then falls back to the
      * furthest page it has loaded, which is honest rather than invented.
      */
+    /**
+     * Records that the user has now seen this artist's works, clearing the update badge.
+     *
+     * Public and driven from the *screen*, not from `loadFirstPage`, because "seen" is a
+     * fact about visibility rather than about data: both the ViewModel and its back stack
+     * entry survive a trip to another screen, so loading happens once while the artist may be
+     * opened many times. Hooking it to the load meant the badge could only ever clear on the
+     * very first visit of this instance - come back later, and it stayed lit for ever.
+     *
+     * Reads the row from the repository rather than from [uiState]: `artist` is fed by an
+     * observed flow and is frequently still null when this runs, so relying on it made the
+     * clear a no-op on a fast load. The stored row is the honest source anyway - it is the
+     * count the badge was computed from.
+     */
+    fun markArtistSeen() {
+        viewModelScope.launch {
+            val seen = artists.findArtist(artistId)?.totalWorks ?: return@launch
+            if (seen <= 0L) return@launch
+            artists.markSeen(artistId, seen)
+        }
+    }
+
     private fun refreshWorkCount(artistName: String, artistId: Long) {
         viewModelScope.launch {
             repository.getTags(name = artistName.trim(), limit = TAG_LOOKUP_LIMIT)
@@ -450,7 +707,14 @@ class ArtistDetailViewModel(
                 ?.firstOrNull { it.name.equals(artistName.trim(), ignoreCase = true) }
                 ?.count
                 ?.takeIf { it > 0L }
-                ?.let { count -> artists.setTotalWorks(artistId, count) }
+                ?.let { count ->
+                    artists.setTotalWorks(artistId, count)
+                    // Opening this artist is the act that counts as "seen", so the update
+                    // badge clears here and nowhere else. Written with the count just
+                    // fetched rather than with the stored one, so the two cannot disagree
+                    // if a sweep from the favourites screen landed in between.
+                    artists.markSeen(artistId, count)
+                }
         }
     }
 
@@ -537,6 +801,22 @@ class ArtistDetailViewModel(
          */
         private const val TAG_LOOKUP_LIMIT = 5
 
+        /**
+         * Shown when the exclusive mode refuses a favourite because the file exists.
+         *
+         * The same wording the gallery grid uses for the same refusal - the rule is a data
+         * invariant, so the explanation must not change with the screen that reports it.
+         */
+        private const val BLOCKED_DOWNLOADED_MESSAGE =
+            "该图片已下载，互斥模式下无法收藏。"
+
+        /** Shown when a download is still in flight and the heart is refused. */
+        private const val BLOCKED_DOWNLOADING_MESSAGE =
+            "该图片正在下载，请等待下载完成后再收藏。"
+
+        /** Shown when the queue refuses an already-downloaded post. */
+        private const val DOWNLOAD_REJECTED_MESSAGE = "这张图已经下载过了"
+
         fun factory(
             artistId: Long,
             artistName: String,
@@ -550,6 +830,11 @@ class ArtistDetailViewModel(
                     artists = app.container.artistRepository,
                     repository = app.container.postRepository,
                     session = app.container.gallerySession,
+                    favorites = app.container.favoriteRepository,
+                    favoriteGate = app.container.favoriteDownloadGate,
+                    downloads = app.container.downloadRepository,
+                    collections = app.container.downloadCollectionRepository,
+                    settings = app.container.settingsRepository,
                 )
             }
         }

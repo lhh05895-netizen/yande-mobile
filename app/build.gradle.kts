@@ -46,10 +46,11 @@ android {
         // tracked files. Android refuses to install an APK whose versionCode does not
         // exceed the installed one, so this must be incremented for every published
         // build; the in-app updater compares versionName, which is why both move together.
-        // Current: 1.2.2. Same schema as 1.2.1 (still version 10), so upgrading from
-        // either earlier release migrates in place and keeps every row.
-        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10202
-        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.2.2"
+        // Current: 1.2.3. Adds schema version 11 (favourite_artists.lastSeenWorks), an
+        // additive column with a constant default, so artists saved by 1.2.2 or earlier
+        // upgrade in place.
+        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10203
+        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.2.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

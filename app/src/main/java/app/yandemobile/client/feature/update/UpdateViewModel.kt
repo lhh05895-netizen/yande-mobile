@@ -32,8 +32,21 @@ sealed interface UpdateUiPhase {
     /** A newer release exists; the user may download it. */
     data class Available(val release: AvailableRelease) : UpdateUiPhase
 
-    /** APK transfer in flight, 0..100. */
-    data class Downloading(val release: AvailableRelease, val percent: Int) : UpdateUiPhase
+    /**
+     * APK transfer in flight.
+     *
+     * @param percent 0..100, or -1 when the total size is unknown. See
+     *   [UpdateDownload.Running.percent] for why unknown is a real state rather than a
+     *   placeholder.
+     */
+    data class Downloading(
+        val release: AvailableRelease,
+        val percent: Int,
+        val receivedBytes: Long = 0L,
+    ) : UpdateUiPhase {
+        /** True when [percent] is a real fraction rather than an unknown. */
+        val isDeterminate: Boolean get() = percent >= 0
+    }
 
     /** APK written and ready; the user may hand it to the package installer. */
     data class Ready(val release: AvailableRelease, val file: File) : UpdateUiPhase
@@ -130,7 +143,11 @@ class UpdateViewModel(
             when (result) {
                 is UpdateDownload.Running ->
                     _uiState.value = UpdateUiState(
-                        phase = UpdateUiPhase.Downloading(release, result.percent),
+                        phase = UpdateUiPhase.Downloading(
+                            release = release,
+                            percent = result.percent,
+                            receivedBytes = result.receivedBytes,
+                        ),
                     )
 
                 is UpdateDownload.Ready ->

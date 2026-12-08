@@ -38,7 +38,7 @@ import java.io.File
         FavoriteArtistEntity::class,
         ArtistStyleTagEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class YandeDatabase : RoomDatabase() {
@@ -421,6 +421,29 @@ abstract class YandeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the seen-count snapshot the artist update badge compares against.
+         *
+         * Purely additive: one column with a constant default, so every existing artist row
+         * upgrades in place and no other table is touched.
+         *
+         * The default is 0, **not** a backfill from `totalWorks`, and that is the load-bearing
+         * decision here. Backfilling would mean every artist the user already follows has a
+         * "last seen" that matches today's count, so the badge could never fire for them
+         * until they happened to open each one - which is the opposite of what this feature
+         * is for. Zero is instead read as "never recorded"; the first check adopts today's
+         * count as a baseline *silently*, so nobody is greeted by forty red dots on the first
+         * launch after updating.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `favorite_artists` " +
+                        "ADD COLUMN `lastSeenWorks` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun create(context: Context): YandeDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -437,6 +460,7 @@ abstract class YandeDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 // Deliberately no fallbackToDestructiveMigration: an app update must never
                 // trade a user's favourites for a clean schema. A missing migration is a

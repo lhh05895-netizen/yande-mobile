@@ -1,5 +1,7 @@
 package app.yandemobile.client.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -12,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -19,6 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.roundToInt
 
 /**
  * The strip above a screen's grid: its top bar, plus whatever navigation chrome belongs to
@@ -242,6 +246,70 @@ const val CHROME_MOVE_MILLIS = 220
  */
 fun headerOffset(hidden: Boolean, headerHeightPx: Int, statusBarInsetPx: Int): Int =
     if (hidden) headerHideOffset(headerHeightPx) else statusBarInsetPx
+
+/**
+ * The single animated progress value every collapsing header is driven by.
+ *
+ * ## Why this exists
+ *
+ * [headerOffset] answers "where does the bar belong at the end of the movement". Feeding it
+ * straight into `Modifier.offset { }` - which is what every screen did - makes the bar snap:
+ * that lambda runs on the layout phase and applies whatever it is handed immediately. The
+ * grid beneath it was animated separately over [CHROME_MOVE_MILLIS], so for the length of
+ * that animation one surface had already arrived and the other had not.
+ *
+ * The visible result was artwork appearing *above* where the bar had been: on a downward
+ * scroll the bar vanished on the first frame while the grid took another 220ms to rise, and
+ * that gap is where tiles showed through where chrome was supposed to be. Scrolling back up
+ * had the mirror problem - the bar snapped in over a grid that was still sliding down.
+ *
+ * ## The fix: one value, two surfaces
+ *
+ * This returns the progress of the movement (0 = fully shown, 1 = fully hidden) as an
+ * *animated* value. Both the bar's translation and the grid's drop are then computed from
+ * it, so at every frame of the transition they have each travelled the same fraction of
+ * their journey. There is no longer any moment when one has moved and the other has not.
+ *
+ * Screens must use [headerTranslation] for the bar and scale the grid's drop by this same
+ * fraction; see [headerShownFraction].
+ */
+@Composable
+fun rememberHeaderHideFraction(hidden: Boolean): State<Float> =
+    animateFloatAsState(
+        targetValue = if (hidden) 1f else 0f,
+        animationSpec = tween(durationMillis = CHROME_MOVE_MILLIS),
+        label = "headerHideFraction",
+    )
+
+/**
+ * How much of the header is still on screen, as a 0..1 fraction.
+ *
+ * The grid's drop is `fullShift * headerShownFraction(...)`, which makes it collapse to zero
+ * exactly as the bar finishes leaving. Pass the value from [rememberHeaderHideFraction].
+ */
+fun headerShownFraction(hideFraction: Float): Float = 1f - hideFraction
+
+/**
+ * Where the header sits part-way through its slide.
+ *
+ * Interpolates between the two states [headerOffset] already defines, rather than inventing
+ * a third formula: the end points stay owned by [headerOffset] so this component and every
+ * screen using it cannot drift apart, and only the journey between them is new.
+ *
+ * @param hideFraction progress from [rememberHeaderHideFraction].
+ */
+fun headerTranslation(
+    hideFraction: Float,
+    headerHeightPx: Int,
+    statusBarInsetPx: Int,
+): Int {
+    val shown = headerOffset(false, headerHeightPx, statusBarInsetPx)
+    val hidden = headerOffset(true, headerHeightPx, statusBarInsetPx)
+    // Rounded rather than truncated: a truncating cast makes the bar lag half a pixel behind
+    // the content on the way in and leads it on the way out, which is exactly the seam this
+    // whole component exists to remove.
+    return (shown + (hidden - shown) * hideFraction).roundToInt()
+}
 
 /**
  * Top padding the scrolling content needs so its first row clears the system status bar.

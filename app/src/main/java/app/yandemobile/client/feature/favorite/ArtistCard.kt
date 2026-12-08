@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -101,6 +104,21 @@ fun ArtistCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+
+            // New-works badge. Drawn *inside* the cover box, so it is clipped with the
+            // picture's rounded corners and never escapes the card.
+            //
+            // Anchored to the child Box rather than the outer Column on purpose: the
+            // Column also contains the name and tag rows, and "top-end of the card" would
+            // then mean "top-end of the whole tile" - which is the same point numerically
+            // but would drift the moment the text block changed height.
+            if (artist.hasUpdate) {
+                NewWorksBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(BADGE_INSET),
+                )
+            }
         }
 
         Column(
@@ -151,6 +169,30 @@ fun ArtistCard(
 }
 
 /**
+ * The red dot that says this artist has posted since the user last looked.
+ *
+ * A bare dot, no count. The exact number of new works is not something the user acts on -
+ * the action is always "open it and see" - and a numeral here would be unreadable at this
+ * size against an unpredictable photograph. The colour is a fixed red rather than a theme
+ * token for the same reason: it sits on artwork, not on a themed surface, so it has to read
+ * the same against a white sky and a black background.
+ *
+ * White ring, because a red dot on a red cover is otherwise invisible; the ring is what
+ * makes it legible on any picture rather than only on dark ones.
+ */
+@Composable
+private fun NewWorksBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(BADGE_SIZE + BADGE_RING * 2)
+            .background(Color.White, CircleShape)
+            .padding(BADGE_RING)
+            .background(BadgeRed, CircleShape)
+            .testTag(TAG_ARTIST_UPDATE_BADGE),
+    )
+}
+
+/**
  * One style note.
  *
  * Small and low-contrast on purpose: these are the user's own shorthand, useful for
@@ -197,4 +239,13 @@ private const val MAX_VISIBLE_TAGS = 2
 private val CARD_RADIUS = 12.dp
 private val CHIP_RADIUS = 6.dp
 
+/** Dot diameter and the white ring that keeps it visible on a dark cover. */
+private val BADGE_SIZE = 10.dp
+private val BADGE_RING = 2.dp
+private val BADGE_INSET = 8.dp
+
+/** Fixed red, deliberately not a theme token: see [NewWorksBadge]. */
+private val BadgeRed = Color(0xFFE53935)
+
 const val TAG_ARTIST_CARD = "artist_card"
+const val TAG_ARTIST_UPDATE_BADGE = "artist_update_badge"

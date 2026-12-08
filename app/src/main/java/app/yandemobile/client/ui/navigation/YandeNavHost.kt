@@ -385,6 +385,7 @@ fun YandeNavHost(
                             onDownloadQuality = themeViewModel::setDownloadQuality,
                             onDownloadCollection = themeViewModel::setDownloadCollection,
         onFavoriteDownloadExclusive = themeViewModel::setFavoriteDownloadExclusive,
+        onCheckArtistUpdates = themeViewModel::setCheckArtistUpdates,
         onExclusiveNoticeShown = themeViewModel::consumeExclusiveNotice,
         onClearCache = themeViewModel::clearCache,
         onImageCacheProfile = themeViewModel::setImageCacheProfile,

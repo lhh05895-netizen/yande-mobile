@@ -27,9 +27,27 @@ data class FavoriteArtist(
     val coverHeight: Int,
     val totalWorks: Long,
     val savedAt: Long,
+    /** [totalWorks] as it stood when the user last opened this artist's works. */
+    val lastSeenWorks: Long = 0,
     /** Newest-first is not meaningful for a personal vocabulary; these are alphabetical. */
     val styleTags: List<String>,
 ) {
+    /**
+     * True when works have appeared since the user last looked.
+     *
+     * Two guards, both load-bearing:
+     *
+     * * `lastSeenWorks == 0` means the baseline was never recorded - a row saved before the
+     *   column existed. Reporting an update there would light up every artist the user
+     *   follows on the first launch after upgrading, which is noise about this app's
+     *   release rather than about the artist.
+     * * `totalWorks == 0` means the site count is unknown, so there is nothing to compare.
+     *
+     * Comparison is strictly greater: a count that *fell* (a work was deleted on the site)
+     * is not an update, and must not pin a badge that can never be cleared.
+     */
+    val hasUpdate: Boolean
+        get() = lastSeenWorks > 0 && totalWorks > lastSeenWorks
     /** Portrait vs landscape, for sizing the card before its cover loads. */
     val coverAspectRatio: Float
         get() = if (coverWidth > 0 && coverHeight > 0) {
@@ -95,6 +113,20 @@ class ArtistRepository(
             row?.toFavoriteArtist(tags.map { it.name })
         }
 
+    /**
+     * One-shot read of an artist, for callers that act rather than render.
+     *
+     * The observed version is right for a screen, which wants to follow the row as it
+     * changes. A caller that only needs the current value at a single moment - marking an
+     * artist seen, for instance - should not have to start a collection and cancel it again,
+     * and more importantly must not resolve against a nullable UI field that may not have
+     * received its first emission yet.
+     */
+    suspend fun findArtist(artistId: Long): FavoriteArtist? {
+        val row = dao.findById(artistId) ?: return null
+        return row.toFavoriteArtist(dao.styleTagsOf(artistId).map { it.name })
+    }
+
     /** Whether [name] is already followed; drives the detail screen's button state. */
     fun observeIsFavorite(name: String): Flow<Boolean> = dao.observeIsFavorite(name)
 
@@ -128,6 +160,10 @@ class ArtistRepository(
                 coverHeight = cover?.height ?: 0,
                 totalWorks = totalWorks,
                 savedAt = savedAt,
+                // Following an artist is itself a look: the user is on their works right
+                // now. Recording the baseline here means a freshly followed artist never
+                // starts with a badge for works that were already there when it was saved.
+                lastSeenWorks = totalWorks,
             )
         )
         // -1 means the unique name index refused it: already followed, nothing changed.
@@ -162,6 +198,15 @@ class ArtistRepository(
     suspend fun setTotalWorks(artistId: Long, count: Long) =
         dao.updateTotalWorks(artistId, count)
 
+    /**
+     * Records what the user has now seen, clearing the update badge.
+     *
+     * Called when this artist's works are opened, with the count actually on screen. Passing
+     * [count] rather than reading `totalWorks` here means opening an artist marks exactly
+     * what the screen was able to show, not whatever a concurrent refresh had just written.
+     */
+    suspend fun markSeen(artistId: Long, count: Long) = dao.updateLastSeenWorks(artistId, count)
+
     suspend fun findByName(name: String): FavoriteArtistEntity? = dao.findByName(name)
 
     // --- Style tags ---------------------------------------------------------
@@ -195,5 +240,6 @@ private fun FavoriteArtistEntity.toFavoriteArtist(styleTags: List<String>) = Fav
     coverHeight = coverHeight,
     totalWorks = totalWorks,
     savedAt = savedAt,
+    lastSeenWorks = lastSeenWorks,
     styleTags = styleTags.distinct().sorted(),
 )

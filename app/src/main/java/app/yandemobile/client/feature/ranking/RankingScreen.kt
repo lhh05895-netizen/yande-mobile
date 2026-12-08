@@ -1,7 +1,5 @@
 package app.yandemobile.client.feature.ranking
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,7 +67,10 @@ import app.yandemobile.client.ui.components.HeaderBarWindowInsets
 import app.yandemobile.client.ui.components.headerBarColors
 import app.yandemobile.client.ui.components.CHROME_MOVE_MILLIS
 import app.yandemobile.client.ui.components.headerOffset
+import app.yandemobile.client.ui.components.headerShownFraction
+import app.yandemobile.client.ui.components.headerTranslation
 import app.yandemobile.client.ui.components.rememberChromeHidden
+import app.yandemobile.client.ui.components.rememberHeaderHideFraction
 import app.yandemobile.client.ui.components.scrollOffsetOf
 import app.yandemobile.client.ui.navigation.PublishChrome
 import app.yandemobile.client.ui.theme.Radius
@@ -234,11 +235,17 @@ fun RankingScreen(
         val headerShiftDp = with(LocalDensity.current) {
             statusBarInsetPx.toDp() + headerHeightPx.toDp()
         }
-        val statusBarShift by animateDpAsState(
-            targetValue = if (chromeHidden) 0.dp else headerShiftDp,
-            animationSpec = tween(durationMillis = CHROME_MOVE_MILLIS),
-            label = "gridStatusBarShift",
-        )
+
+        // One animated fraction drives BOTH the bar's travel and the list's drop, which is
+        // what keeps the two surfaces glued together for the whole transition. Driving them
+        // from separate animations - an instant `offset { }` for the bar and a tweened value
+        // here - left a window in which the bar had already left and the grid had not yet
+        // risen, and that window is where tiles showed through where chrome should have been.
+        // See [rememberHeaderHideFraction].
+        val hideFraction by rememberHeaderHideFraction(chromeHidden)
+
+        // Content: the full shift while shown, collapsing to nothing as the bar leaves.
+        val statusBarShift = headerShiftDp * headerShownFraction(hideFraction)
 
         // Trailing scroll space granted only while the header is away.
         //
@@ -363,7 +370,14 @@ fun RankingScreen(
                 .offset {
                     IntOffset(
                         x = 0,
-                        y = headerOffset(chromeHidden, headerHeightPx, statusBarInsetPx),
+                        // Driven by the SAME fraction as the list's drop above, so the bar and
+                        // the grid travel together instead of the bar snapping away and the
+                        // content catching up 220ms later.
+                        y = headerTranslation(
+                            hideFraction = hideFraction,
+                            headerHeightPx = headerHeightPx,
+                            statusBarInsetPx = statusBarInsetPx,
+                        ),
                     )
                 },
         ) {

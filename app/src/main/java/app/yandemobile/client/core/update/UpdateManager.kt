@@ -40,7 +40,26 @@ data class AvailableRelease(
 /** Progress of the in-app APK download. */
 sealed interface UpdateDownload {
     data object Idle : UpdateDownload
-    data class Running(val percent: Int) : UpdateDownload
+
+    /**
+     * A transfer in progress.
+     *
+     * @param percent 0..100, or **-1 when the total size is unknown**. Negative is the signal
+     *   to show indeterminate progress, and that is not a hack: "how far through am I"
+     *   genuinely has no answer when neither the response nor the feed declares a size, and
+     *   inventing one is what produced a bar frozen at 0% for an entire download.
+     * @param receivedBytes bytes written so far; always meaningful.
+     * @param totalBytes the denominator [percent] used, or 0 when there was none.
+     */
+    data class Running(
+        val percent: Int,
+        val receivedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+    ) : UpdateDownload {
+        /** True when [percent] is a real fraction rather than an unknown. */
+        val isDeterminate: Boolean get() = percent >= 0
+    }
+
     data class Ready(val file: File) : UpdateDownload
     data class Failed(val message: String) : UpdateDownload
 }
@@ -188,7 +207,11 @@ class UpdateManager(
             // chain including this block is a suspending argument, and the job would not be
             // visible to cancelDownload until it had already finished.
             coroutineContext[Job]?.apply { downloadJob = this }
-            _download.value = UpdateDownload.Running(0)
+            // -1, not 0: nothing has arrived yet *and* the size is not known yet, so the
+            // bar starts indeterminate rather than claiming a determinate zero. It becomes
+            // determinate as soon as the response (or the feed) supplies a total - usually
+            // on the first read.
+            _download.value = UpdateDownload.Running(percent = -1)
 
             // Size advertised by the server, or 0 when it sent a chunked response. Hoisted
             // out of the response scope so the write can be verified after the stream closes.
@@ -213,11 +236,34 @@ class UpdateManager(
                     }
 
                     val body = response.body
-                    // -1 when the server sends a chunked response; clamped so the progress
-                    // maths below never divides by a negative total.
-                    total = body.contentLength().coerceAtLeast(0L)
+                    // The denominator for the progress bar, in order of trust.
+                    //
+                    // * `Content-Length` is exact - it is what the response will actually
+                    //   contain.
+                    // * **Falling back to the feed's own `sizeBytes` is the fix for a stuck
+                    //   "0%":** a release served from a CDN or a redirect is frequently
+                    //   chunked, and `contentLength()` then returns -1. The old code clamped
+                    //   that to 0 and guarded the whole progress block with `total > 0`, so
+                    //   the percentage was never written and the dialog sat at 0% for the
+                    //   entire transfer while it downloaded perfectly well behind it.
+                    // * Zero only when neither is known; the loop then reports bytes instead
+                    //   of inventing a percentage.
+                    val declared = release.sizeBytes
+                    total = body.contentLength().takeIf { it > 0L }
+                        ?: declared.takeIf { it > 0L }
+                        ?: 0L
                     var read = 0L
                     var lastPercent = -1
+
+                    // Publish the denominator as soon as it is known, before the first byte.
+                    // Without this the dialog would spend its opening frames on the
+                    // indeterminate bar and then switch, which reads as a stutter. Now the
+                    // shape of the report is decided once, at the start.
+                    _download.value = UpdateDownload.Running(
+                        percent = if (total > 0L) 0 else -1,
+                        receivedBytes = 0L,
+                        totalBytes = total,
+                    )
 
                     body.byteStream().use { input ->
                         target.outputStream().use { output ->
@@ -235,8 +281,21 @@ class UpdateManager(
                                         .coerceIn(0, 100)
                                     if (percent != lastPercent) {
                                         lastPercent = percent
-                                        _download.value = UpdateDownload.Running(percent)
+                                        _download.value = UpdateDownload.Running(
+                                            percent = percent,
+                                            receivedBytes = read,
+                                            totalBytes = total,
+                                        )
                                     }
+                                } else {
+                                    // No size from either source: publish the byte count so
+                                    // the dialog has something that actually moves, rather
+                                    // than a frozen "0%".
+                                    _download.value = UpdateDownload.Running(
+                                        percent = -1,
+                                        receivedBytes = read,
+                                        totalBytes = 0L,
+                                    )
                                 }
                             }
                         }

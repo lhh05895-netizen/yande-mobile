@@ -11,11 +11,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
@@ -47,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,11 +59,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -69,13 +76,25 @@ import coil3.size.Precision
 import app.yandemobile.client.core.data.FavoriteArtist
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
+import app.yandemobile.client.core.util.ImageDownloader
+import app.yandemobile.client.feature.downloads.CollectionPickerSheet
+import app.yandemobile.client.feature.favorite.FavoriteFolderPickerSheet
 import app.yandemobile.client.feature.favorite.StyleTagChip
 import app.yandemobile.client.feature.gallery.components.PostCard
+import app.yandemobile.client.ui.components.CollapsingTopHeader
 import app.yandemobile.client.ui.components.EmptyView
+import app.yandemobile.client.ui.components.HeaderBarWindowInsets
+import app.yandemobile.client.ui.components.headerBarColors
+import app.yandemobile.client.ui.components.headerOffset
+import app.yandemobile.client.ui.components.headerShownFraction
+import app.yandemobile.client.ui.components.headerTranslation
 import app.yandemobile.client.ui.components.LoadingBox
 import app.yandemobile.client.ui.components.MessageHost
 import app.yandemobile.client.ui.components.MessageHostAlignment
 import app.yandemobile.client.ui.components.indexOfPage
+import app.yandemobile.client.ui.components.rememberChromeHidden
+import app.yandemobile.client.ui.components.rememberHeaderHideFraction
+import app.yandemobile.client.ui.components.scrollOffsetOf
 import app.yandemobile.client.ui.navigation.LocalPagerJumpBus
 import app.yandemobile.client.ui.navigation.PublishChrome
 import app.yandemobile.client.ui.theme.Radius
@@ -121,6 +140,13 @@ fun ArtistDetailRoute(
         onRemoveStyleTag = viewModel::removeStyleTag,
         onUnfollow = viewModel::unfollow,
         onMessageShown = viewModel::consumeMessage,
+        onMarkSeen = viewModel::markArtistSeen,
+        onToggleFavorite = viewModel::toggleFavorite,
+        onDownload = viewModel::download,
+        onFavoriteInto = viewModel::favoriteInto,
+        onCreateFolderAndFavorite = viewModel::createFolderAndFavorite,
+        onDownloadInto = viewModel::downloadInto,
+        onCreateCollectionAndDownload = viewModel::createCollectionAndDownload,
         modifier = modifier,
     )
 }
@@ -144,11 +170,45 @@ fun ArtistDetailScreen(
     onUnfollow: () -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * Records this artist as seen, clearing the update badge on the favourites card.
+     *
+     * Called from an effect keyed on the screen's presence, not from the ViewModel's load:
+     * the ViewModel survives navigation, so a load-time hook only ever fired on the first
+     * visit and the dot could never be dismissed on any later one.
+     */
+    onMarkSeen: () -> Unit = {},
+    /** Toggles the heart on a work's tile; goes through the favourite/download gate. */
+    onToggleFavorite: (Post) -> Unit = {},
+    /** Queues a work's tile for download into the default collection. */
+    onDownload: (Post) -> Unit = {},
+    /** Long press on a tile's heart: file the work into an explicit folder. */
+    onFavoriteInto: (Post, Long) -> Unit = { _, _ -> },
+    /** The picker's "new folder" path. */
+    onCreateFolderAndFavorite: (Post, String) -> Unit = { _, _ -> },
+    /** Long press on a tile's download button: queue into an explicit collection. */
+    onDownloadInto: (Post, Long) -> Unit = { _, _ -> },
+    /** The picker's "new collection" path. */
+    onCreateCollectionAndDownload: (Post, String) -> Unit = { _, _ -> },
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmUnfollow by remember { mutableStateOf(false) }
     var showAddTag by remember { mutableStateOf(false) }
+
+    // Opening this screen *is* seeing the artist's works, so the update badge clears here.
+    //
+    // Keyed on Unit rather than on the artist: this runs once per entry into the composition,
+    // which is once per visit to the screen. That is the right granularity - the ViewModel
+    // (and its back stack entry) outlive a trip to another tab, so a load-time hook would
+    // fire only on the first visit and leave the dot lit on every return.
+    LaunchedEffect(Unit) { onMarkSeen() }
+
+    // Long-press on a tile's heart or download button. Holds the post being filed so the
+    // sheet knows what it is acting on; null when closed. Same two slots the gallery grid
+    // keeps, so the gesture does the same thing on both screens.
+    var pendingFavorite by remember { mutableStateOf<Post?>(null) }
+    var pendingDownload by remember { mutableStateOf<Post?>(null) }
 
     // Hoisted here rather than inside the grid so the screen can derive a page number from
     // it and move it when the pager asks for a jump - the same arrangement the favourites
@@ -167,7 +227,39 @@ fun ArtistDetailScreen(
     // full-span header item at index 0 - so a 400-work artist reported a single page, and
     // every jump landed a row short.
     val pager = uiState.pagerState(visibleIndex = visibleIndex)
-    PublishChrome(pager = pager, hidden = false)
+
+    // The top bar follows the grid the same way every other scrolling screen's does:
+    // scrolling down gives its ~56dp of height back to the pictures, scrolling up brings it
+    // straight back.
+    //
+    // This screen previously published `hidden = false` unconditionally, which is why the
+    // sheet of chrome looked broken here rather than merely absent: the shell still slid
+    // the *bottom* bar away on a downward fling, while this screen's top bar stayed put. Two
+    // strips answering "is the user reading?" with different answers is what read as
+    // flicker, and it also left the header cover image sliding under a bar that was meant
+    // to have left.
+    val chromeHidden by rememberChromeHidden(
+        scrollOffset = {
+            scrollOffsetOf(
+                gridState.firstVisibleItemIndex,
+                gridState.firstVisibleItemScrollOffset,
+            )
+        },
+        // Keyed on the artist's name rather than on the post list: appending a page replaces
+        // `posts` (and would restart the tracker mid-scroll, snapping the bar back in), while
+        // the name is fixed for the whole life of this screen - it comes from the route, so
+        // unlike `artist` it is never null while the favourite row is still loading.
+        key = uiState.artistName,
+        // Stops the end-of-list jitter from reading as an upward flick: once the grid has
+        // no room ahead, its offset is bounce, not movement. This matters more here than
+        // elsewhere because the header is item 0 - a short artist has nothing below it to
+        // scroll, and the bar would otherwise pop in and out against the end of the list.
+        canScrollForward = { gridState.canScrollForward },
+    )
+
+    // Top and bottom chrome share one signal, exactly as on the gallery, favourites and
+    // ranking screens: one downward gesture sends both away, one upward brings both back.
+    PublishChrome(pager = pager, hidden = chromeHidden, topBarHidden = chromeHidden)
 
     // A jump asks the ViewModel for the page first and only then moves the scroll position:
     // pages that are already in memory scroll immediately, and pages that are not are fetched
@@ -257,77 +349,235 @@ fun ArtistDetailScreen(
         )
     }
 
+    // The two long-press pickers. Both are the same sheets the gallery and favourites grids
+    // open, so a work's tile files itself identically wherever it is found.
+    pendingFavorite?.let { post ->
+        FavoriteFolderPickerSheet(
+            folders = uiState.favoriteFolders,
+            currentFolderId = uiState.favoriteCurrentFolderId,
+            caption = "#${post.id}",
+            onDismiss = { pendingFavorite = null },
+            onPick = { folderId ->
+                onFavoriteInto(post, folderId)
+                pendingFavorite = null
+            },
+            onCreateAndPick = { name ->
+                onCreateFolderAndFavorite(post, name)
+                pendingFavorite = null
+            },
+        )
+    }
+
+    pendingDownload?.let { post ->
+        CollectionPickerSheet(
+            collections = uiState.downloadCollections,
+            selectedId = uiState.downloadCollectionId,
+            fileName = ImageDownloader.fileNameFor(post.id, post.fileExtension),
+            onDismiss = { pendingDownload = null },
+            onPick = { collectionId ->
+                onDownloadInto(post, collectionId)
+                pendingDownload = null
+            },
+            onCreateAndPick = { name ->
+                onCreateCollectionAndDownload(post, name)
+                pendingDownload = null
+            },
+        )
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = uiState.artistName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回",
-                        )
-                    }
-                },
-                actions = {
-                    Box {
-                        IconButton(
-                            onClick = { menuOpen = true },
-                            modifier = Modifier.testTag(TAG_ARTIST_MENU),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.MoreVert,
-                                contentDescription = "更多",
-                                modifier = Modifier.size(Sizes.icon),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("取消收藏作者") },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.Delete, contentDescription = null)
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    confirmUnfollow = true
-                                },
-                            )
-                        }
-                    }
-                },
-            )
-        },
+        // No Scaffold top bar, and no Scaffold insets.
+        //
+        // A Scaffold top bar reserves its own height for ever, so the header cover image
+        // could never scroll under it - which also made the bar's appearance and
+        // disappearance look like the picture *jumping* rather than the bar moving, because
+        // the content was being re-padded at the same instant. The bar is drawn as an
+        // overlay below instead, and the grid is shifted and clipped to match it.
+        contentWindowInsets = WindowInsets(0),
     ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            when {
-                uiState.isLoading -> LoadingBox(Modifier.padding(innerPadding))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            // Height of the collapsed header (top bar only), measured rather than assumed.
+            // Zero until the first measure, which leaves the grid untouched on frame one.
+            var headerHeightPx by remember { mutableIntStateOf(0) }
 
-                uiState.errorMessage != null && uiState.posts.isEmpty() -> EmptyView(
-                    message = uiState.errorMessage,
-                    modifier = Modifier.padding(innerPadding),
-                )
+            // The header is drawn at y = 0 with no window inset of its own, so it reserves
+            // the status bar itself while on screen. Measured, not assumed, because the
+            // inset varies by device, cutout and orientation.
+            val density = LocalDensity.current
+            val statusBarInsetPx = with(density) {
+                WindowInsets.statusBars.asPaddingValues().calculateTopPadding().roundToPx()
+            }
 
-                else -> WorksGrid(
-                    uiState = uiState,
-                    gridQuality = gridQuality,
-                    gridState = gridState,
-                    onPostClick = onPostClick,
-                    onOpenCoverPicker = onOpenCoverPicker,
-                    onAddStyleTag = { showAddTag = true },
-                    onRemoveStyleTag = onRemoveStyleTag,
-                    onLoadMore = onLoadMore,
-                    onRetry = onRetry,
-                    modifier = Modifier.padding(innerPadding),
+            // How far the content sits below the true top edge while the header is on
+            // screen: both heights, because the header occupies real space at the top rather
+            // than floating over it.
+            val headerShiftDp = with(density) {
+                statusBarInsetPx.toDp() + headerHeightPx.toDp()
+            }
+
+            // ## One animation, two surfaces
+            //
+            // The grid's drop and the header's travel are driven by the *same* animating
+            // value, and that is the whole point of this block.
+            //
+            // The symptom this fixes: the header used to be offset with the plain
+            // `Modifier.offset { }` lambda (instant, no animation) while the grid was
+            // animated over CHROME_MOVE_MILLIS. So on a downward scroll the bar vanished in
+            // one frame while the content below took another 220ms to rise into its place,
+            // and for those 220ms the artwork sat visibly *above* where the bar had been -
+            // reading as the picture sliding over the navigation bar. Upwards the same gap
+            // ran in reverse: the bar snapped back while the grid was still sliding down,
+            // so it flashed in over tiles.
+            //
+            // Animating a single fraction and deriving both surfaces from it removes the
+            // window entirely: at every frame of the transition the bar has moved exactly as
+            // far as the content beneath it, so there is never a moment when one has arrived
+            // and the other has not.
+            val hideFraction by rememberHeaderHideFraction(chromeHidden)
+
+            // Content: full shift while shown, none while hidden. Derived from the same
+            // fraction the bar uses - see [rememberHeaderHideFraction].
+            val statusBarShift = headerShiftDp * headerShownFraction(hideFraction)
+
+            // Trailing scroll space granted only while the header is away.
+            //
+            // An artist with a single short page has no scroll room at all, so no upward
+            // gesture would exist to bring the bar back - and this screen has no
+            // pull-to-refresh to be relied on either. The space disappears again the moment
+            // the header returns.
+            val rescueSpaceDp = if (chromeHidden) headerShiftDp else 0.dp
+
+            // Padded *and* clipped to the space below the header.
+            //
+            // The padding is what puts the first row (the cover) below the bar at rest. The
+            // clip is what keeps the bar off the pictures at every other scroll position:
+            // padding alone only moves where row one comes to rest, so once the user is
+            // halfway down and the bar returns on an upward flick it would simply land on
+            // top of whatever tile is under it. Clipping means the grid is cut off exactly
+            // at the bar's bottom edge - which is also what stops artwork from ever being
+            // drawn over the status bar.
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = statusBarShift)
+                    .clipToBounds(),
+            ) {
+                when {
+                    uiState.isLoading -> LoadingBox(Modifier.weight(1f))
+
+                    uiState.errorMessage != null && uiState.posts.isEmpty() -> EmptyView(
+                        message = uiState.errorMessage,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    else -> WorksGrid(
+                        uiState = uiState,
+                        gridQuality = gridQuality,
+                        gridState = gridState,
+                        // Extra bottom room while the header is away, so the escape gesture
+                        // always exists - see [rescueSpaceDp].
+                        extraBottomSpace = rescueSpaceDp,
+                        onPostClick = onPostClick,
+                        onOpenCoverPicker = onOpenCoverPicker,
+                        onAddStyleTag = { showAddTag = true },
+                        onRemoveStyleTag = onRemoveStyleTag,
+                        onLoadMore = onLoadMore,
+                        onRetry = onRetry,
+                        onToggleFavorite = onToggleFavorite,
+                        onDownload = onDownload,
+                        onFavoriteLongPress = { pendingFavorite = it },
+                        onDownloadLongPress = { pendingDownload = it },
+                        // `weight(1f)`, not `fillMaxSize()`: inside a Column, fillMaxSize
+                        // asks for the whole parent height in addition to what is already
+                        // laid out above it, so the grid would be measured against a height
+                        // it does not have and lose its ability to scroll.
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Drawn after the grid so it sits over it, and translated out of the way while
+            // hidden.
+            //
+            // Computed from [hideFraction] rather than from `chromeHidden`, so this surface
+            // stays in step with the grid for the whole transition instead of teleporting on
+            // the first frame and leaving the content to catch up. The two end points are
+            // still owned by `headerOffset` via [headerTranslation], so this cannot drift
+            // from the other screens.
+            CollapsingTopHeader(
+                hidden = chromeHidden,
+                heightPx = { headerHeightPx = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset {
+                        IntOffset(
+                            x = 0,
+                            y = headerTranslation(
+                                hideFraction = hideFraction,
+                                headerHeightPx = headerHeightPx,
+                                statusBarInsetPx = statusBarInsetPx,
+                            ),
+                        )
+                    },
+            ) {
+                TopAppBar(
+                    // The caller has already moved this header below the status bar; letting
+                    // the bar add its own inset would reserve that height a second time as
+                    // empty space inside its surface, leaving the bar floating mid-screen
+                    // with the grid visible above it.
+                    windowInsets = HeaderBarWindowInsets,
+                    // Painted with the header's own colour, not `surface`: see
+                    // [headerBarColors].
+                    colors = headerBarColors(),
+                    title = {
+                        Text(
+                            text = uiState.artistName,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "返回",
+                            )
+                        }
+                    },
+                    actions = {
+                        Box {
+                            IconButton(
+                                onClick = { menuOpen = true },
+                                modifier = Modifier.testTag(TAG_ARTIST_MENU),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "更多",
+                                    modifier = Modifier.size(Sizes.icon),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("取消收藏作者") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Delete, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        confirmUnfollow = true
+                                    },
+                                )
+                            }
+                        }
+                    },
                 )
             }
 
@@ -369,7 +619,21 @@ private fun WorksGrid(
     onRemoveStyleTag: (String) -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
+    onToggleFavorite: (Post) -> Unit,
+    onDownload: (Post) -> Unit,
+    /** Long press on a tile's heart; the screen opens the folder picker. */
+    onFavoriteLongPress: (Post) -> Unit,
+    /** Long press on a tile's download button; the screen opens the collection picker. */
+    onDownloadLongPress: (Post) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * Trailing scroll space granted only while the top header is hidden.
+     *
+     * An artist with one short page has no scroll room, so there would be no upward gesture
+     * that could bring the header back. This guarantees the escape gesture always exists and
+     * collapses to zero the moment the header returns.
+     */
+    extraBottomSpace: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     // Paging is driven by "the last item came into view" rather than by a button. The
     // threshold is a small leading window so the next page starts loading before the user
@@ -393,12 +657,15 @@ private fun WorksGrid(
         contentPadding = PaddingValues(
             start = Spacing.sm,
             end = Spacing.sm,
+            // No top inset: the viewport already starts below the header, which is what
+            // makes the cover image scroll under the bar instead of being pushed by it.
             top = Spacing.xs,
             // Room for the floating pager bar, which draws *over* this list rather than
             // below it. Without this the last row could never be scrolled clear of the bar
             // - the list would believe it had reached its end while the page control was
-            // still covering the bottom of it.
-            bottom = Sizes.pagerScrollInset,
+            // still covering the bottom of it - plus the rescue space while the header is
+            // away, so the bar is always recoverable.
+            bottom = Sizes.pagerScrollInset + extraBottomSpace,
         ),
         verticalItemSpacing = Spacing.sm,
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
@@ -423,6 +690,17 @@ private fun WorksGrid(
             PostCard(
                 post = post,
                 quality = gridQuality,
+                // Both shortcuts are shown here, with the same gestures they carry in the
+                // gallery and favourites grids. This grid used to pass neither, which left
+                // the artist's own screen as the one place in the app where a work could be
+                // opened but not saved or downloaded without leaving for the picture and
+                // coming back.
+                isFavorite = uiState.quickActions.isFavorite(post.id),
+                downloadState = uiState.quickActions.downloadState(post.id),
+                onToggleFavorite = { onToggleFavorite(post) },
+                onFavoriteLongPress = { onFavoriteLongPress(post) },
+                onDownload = { onDownload(post) },
+                onDownloadLongPress = { onDownloadLongPress(post) },
                 onClick = { onPostClick(uiState.posts, index) },
             )
         }

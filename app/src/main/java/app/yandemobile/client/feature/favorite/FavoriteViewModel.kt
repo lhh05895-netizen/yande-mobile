@@ -15,6 +15,7 @@ import app.yandemobile.client.core.data.DownloadCollection
 import app.yandemobile.client.core.data.DownloadCollectionRepository
 import app.yandemobile.client.core.data.DownloadRepository
 import app.yandemobile.client.core.data.GallerySession
+import app.yandemobile.client.core.data.PostRepository
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.Post
@@ -153,6 +154,7 @@ class FavoriteViewModel(
     private val session: GallerySession,
     private val settings: SettingsRepository,
     private val collections: DownloadCollectionRepository,
+    private val posts: PostRepository,
 ) : ViewModel() {
 
     private val query = MutableStateFlow("")
@@ -244,6 +246,68 @@ class FavoriteViewModel(
                 if (next != quickActions.value) {
                     quickActions.value = next
                 }
+            }
+        }
+
+        // Re-check followed artists for new works whenever the artist tab is opened (and on
+        // first build of this screen, if that tab is already the one showing).
+        //
+        // Driven by [category] rather than by the screen calling in: the tab is the trigger,
+        // and the ViewModel is the only thing that knows it changed. `distinctUntilChanged`
+        // then keeps a tab that is switched away from and back to from re-running the sweep,
+        // which is what stops it hammering the site.
+        viewModelScope.launch {
+            combine(category, settings.checkArtistUpdates) { tab, enabled ->
+                tab == FavoriteCategory.ARTISTS && enabled
+            }
+                .distinctUntilChanged()
+                .collect { shouldCheck -> if (shouldCheck) refreshArtistUpdates() }
+        }
+    }
+
+    /**
+     * Asks the site for each followed artist's current work count.
+     *
+     * Runs one request per artist, sequentially. Both halves of that are deliberate:
+     *
+     * * **Per artist, because there is no bulk endpoint.** yande.re's `/tag.json` answers
+     *   for one tag at a time, and the artist's tag name *is* its identity here, so there is
+     *   nothing to batch.
+     * * **Sequentially, because this is a background nicety.** Firing eighty of them at once
+     *   would burst the connection pool shared with whatever the user is actually looking at,
+     *   and the site would see a spike from one client. One at a time costs a few seconds and
+     *   is invisible; the badge simply appears when its turn comes.
+     *
+     * The snapshot is taken once at the start, not re-read per artist: an artist followed
+     * while the sweep is running is already "seen" (see [ArtistRepository.follow]) and needs
+     * no badge anyway.
+     */
+    private suspend fun refreshArtistUpdates() {
+        val followed = uiState.value.artists
+        if (followed.isEmpty()) return
+
+        for (artist in followed) {
+            if (artist.name.isBlank()) continue
+
+            val current = posts.getTags(name = artist.name.trim(), limit = ARTIST_LOOKUP_LIMIT)
+                .getOrNull()
+                ?.firstOrNull { it.name.equals(artist.name.trim(), ignoreCase = true) }
+                ?.count
+
+            // A failed or empty lookup leaves the stored figure alone. Writing 0 on a
+            // network error would wipe the count and, worse, make the badge comparison
+            // meaningless until the next successful check.
+            if (current == null) continue
+
+            when {
+                // Never recorded (a row saved before this column existed): adopt today's
+                // count as the baseline and show nothing. Without this the first sweep after
+                // an upgrade would light up every single artist.
+                artist.lastSeenWorks == 0L -> artists.markSeen(artist.id, current)
+
+                // Only write when it actually moved, so an unchanged artist is not a
+                // database write every time the tab is opened.
+                current != artist.totalWorks -> artists.setTotalWorks(artist.id, current)
             }
         }
     }
@@ -381,6 +445,13 @@ class FavoriteViewModel(
         /** Survives a configuration change without tearing down the Room query. */
         private const val STOP_TIMEOUT_MILLIS = 5_000L
 
+        /**
+         * `tag.json?name=` is an exact match, so one row is the answer; the limit is slack
+         * for the server returning a near-miss alongside it. Same figure the artist screen
+         * uses for its own look-up.
+         */
+        private const val ARTIST_LOOKUP_LIMIT = 5
+
         fun factory(): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]
@@ -393,6 +464,7 @@ class FavoriteViewModel(
                     session = app.container.gallerySession,
                     settings = app.container.settingsRepository,
                     collections = app.container.downloadCollectionRepository,
+            posts = app.container.postRepository,
                 )
             }
         }

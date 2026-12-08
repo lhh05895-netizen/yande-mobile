@@ -20,6 +20,14 @@ interface FavoriteArtistDao {
     @Query("SELECT * FROM favorite_artists WHERE id = :artistId")
     fun observeById(artistId: Long): Flow<FavoriteArtistEntity?>
 
+    /** One-shot read of an artist row, for callers that act rather than render. */
+    @Query("SELECT * FROM favorite_artists WHERE id = :artistId")
+    suspend fun findById(artistId: Long): FavoriteArtistEntity?
+
+    /** One-shot read of an artist's style notes, paired with [findById]. */
+    @Query("SELECT * FROM artist_style_tags WHERE artistId = :artistId ORDER BY name ASC")
+    suspend fun styleTagsOf(artistId: Long): List<ArtistStyleTagEntity>
+
     @Query("SELECT * FROM favorite_artists WHERE name = :name LIMIT 1")
     suspend fun findByName(name: String): FavoriteArtistEntity?
 
@@ -78,6 +86,17 @@ interface FavoriteArtistDao {
 
     @Query("UPDATE favorite_artists SET totalWorks = :count WHERE id = :artistId")
     suspend fun updateTotalWorks(artistId: Long, count: Long)
+
+    /**
+     * Records [count] as the newest total the user has actually looked at.
+     *
+     * A separate statement from [updateTotalWorks] on purpose, because the two are written at
+     * different moments and by different callers: the total is refreshed by the polling check,
+     * while this one is advanced only when the artist's works are opened. Writing them
+     * together would clear the badge the instant it was discovered.
+     */
+    @Query("UPDATE favorite_artists SET lastSeenWorks = :count WHERE id = :artistId")
+    suspend fun updateLastSeenWorks(artistId: Long, count: Long)
 
     @Query("DELETE FROM favorite_artists WHERE id = :artistId")
     suspend fun deleteById(artistId: Long)

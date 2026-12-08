@@ -89,6 +89,7 @@ fun SettingsRoute(
     onDownloadQuality: (ImageQuality) -> Unit,
     onDownloadCollection: (Long) -> Unit,
     onFavoriteDownloadExclusive: (Boolean) -> Unit,
+    onCheckArtistUpdates: (Boolean) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -110,6 +111,7 @@ fun SettingsRoute(
         onDownloadQuality = onDownloadQuality,
         onDownloadCollection = onDownloadCollection,
         onFavoriteDownloadExclusive = onFavoriteDownloadExclusive,
+        onCheckArtistUpdates = onCheckArtistUpdates,
         onExclusiveNoticeShown = onExclusiveNoticeShown,
         onClearCache = onClearCache,
         onImageCacheProfile = onImageCacheProfile,
@@ -135,6 +137,7 @@ fun SettingsScreen(
     onDownloadQuality: (ImageQuality) -> Unit,
     onDownloadCollection: (Long) -> Unit,
     onFavoriteDownloadExclusive: (Boolean) -> Unit,
+    onCheckArtistUpdates: (Boolean) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -378,6 +381,25 @@ fun SettingsScreen(
                         "开启后（下载优先）：已经下载的图片不能再收藏；先收藏的图片一旦下载成功，" +
                         "收藏记录会自动取消。\n\n" +
                         "关闭时：收藏和下载互不影响，保存过的图也可以同时出现在收藏里。",
+                )
+                RowDivider()
+                SwitchRow(
+                    title = "作者更新提示",
+                    subtitle = if (settings.checkArtistUpdates) {
+                        "已开启：打开作者收藏时检查新作品"
+                    } else {
+                        "已关闭：不会主动检查新作品"
+                    },
+                    checked = settings.checkArtistUpdates,
+                    onCheckedChange = onCheckArtistUpdates,
+                    // Says what it costs, not just what it does. This is the one switch here
+                    // that spends the user's data and the site's capacity, so "what happens
+                    // when I turn this on" has to include the request cost.
+                    detail = "开启后，打开「作者收藏」时会逐个检查你关注的作者有没有发布新作品，" +
+                        "有新作品时会在封面上显示一个红点。\n\n" +
+                        "点开该作者的作品列表就算看过，红点自动消失。\n\n" +
+                        "注意：每个作者需要一次请求，关注得多时检查会花上几秒，" +
+                        "也会消耗流量。只在需要用的时候打开即可。",
                 )
             }
 
@@ -847,6 +869,7 @@ const val TAG_GRID_QUALITY = "settings_grid_quality"
 const val TAG_IMAGE_QUALITY = "settings_image_quality"
     const val TAG_DOWNLOAD_QUALITY = "settings_download_quality"
 const val TAG_DOWNLOAD_COLLECTION = "settings_download_collection"
+const val TAG_CHECK_ARTIST_UPDATES = "settings_check_artist_updates"
 const val TAG_CONTENT_FILTER = "settings_content_filter"
 const val TAG_BLACKLIST = "settings_blacklist"
 

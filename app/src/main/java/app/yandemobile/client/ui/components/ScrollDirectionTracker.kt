@@ -8,17 +8,44 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * How far the list must be dragged downwards before the chrome hides.
  *
- * Without a threshold, a first-frame jitter of one pixel - which a lazy layout emits while
- * it settles after a page append - reads as "scrolling down" and flickers the whole bar out.
- * A short distance filters that out while still feeling immediate: at typical fling
- * velocities the bar is gone within a frame or two of a deliberate scroll.
+ * ## Why this is in dp, not raw pixels
+ *
+ * It used to be a raw pixel count (24), and that made it useless on exactly the devices
+ * where it mattered: 24px on a 3x phone is 8dp of finger travel, which is less than the
+ * touch slop every scroll container already applies. The bar was therefore hiding on the
+ * first stray pixel of a gesture rather than on a deliberate scroll.
+ *
+ * In dp the threshold means the same physical distance everywhere: about a third of a
+ * centimetre of travel, which a deliberate scroll covers almost immediately while a
+ * wobble cannot.
  */
-private const val HIDE_THRESHOLD_PX = 24f
+private const val HIDE_THRESHOLD_DP = 16f
+
+/**
+ * How far the list must be dragged upwards before the chrome comes back.
+ *
+ * Deliberately *half* [HIDE_THRESHOLD_DP], not zero and not equal to it.
+ *
+ * Zero was the original behaviour and it read as hair-trigger: every finger wavers a pixel or
+ * two, every fling ends with a settling frame or two, so scrolling steadily downwards kept
+ * emitting a stray upward pixel that popped the bar back in. A small distance filters those
+ * out with no perceptible cost - 8dp is a millimetre or two of travel, well under the width
+ * of a fingertip, so a real reverse gesture crosses it within a single frame.
+ *
+ * Half rather than equal to the hiding threshold because the two directions are not
+ * symmetrical in intent: hiding is the surprise the user did not ask for, so it waits for a
+ * committed gesture; revealing is what the user is *asking* for, so it should answer as soon
+ * as the request is unambiguous. Making them equal would make the bar feel stuck on the way
+ * back.
+ */
+private const val REVEAL_THRESHOLD_DP = 8f
 
 /**
  * Largest scroll-offset change treated as one frame of real movement.
@@ -36,11 +63,24 @@ private const val MAX_FRAME_DELTA_PX = 300f
  * The rule the user experiences:
  * * Scroll **down** (looking further into the grid) -> hide it, giving the space back to
  *   the images.
- * * Scroll **up** (or reach the top) -> show it again immediately.
+ * * Scroll **up** -> show it again.
+ * * Reach the top -> always show it.
  *
- * The two directions are deliberately asymmetric. Hiding waits for [HIDE_THRESHOLD_PX] so it
- * cannot flicker, while revealing happens on the first upward pixel - a user reaching back
- * for the navigation bar should not have to scroll half a screen to get it.
+ * ## The two directions, and why their thresholds differ
+ *
+ * Both directions wait for travel, because both are driven by the same noisy signal: a
+ * finger wavers by a pixel or two constantly, and every fling ends with a frame or two of
+ * settle. Without any threshold each of those reads as a direction change and the bar
+ * flickers. But the distances are not equal, because the two directions do not mean the
+ * same thing.
+ *
+ * Hiding waits for [HIDE_THRESHOLD_DP]. It is the surprise - the user did not ask for the
+ * bar to leave - so the gesture has to be committed before it goes.
+ *
+ * Revealing waits only for [REVEAL_THRESHOLD_DP], half as far. It is what the user is
+ * *asking* for by scrolling back, so it should answer as soon as the request is unambiguous
+ * rather than making them drag before the bar unsticks. Without this small floor, a steady
+ * scroll downwards kept popping the bar in on every stray upward pixel.
  *
  * Overscroll bouncing at the top is absorbed by the `offset <= 0` branch: without it, the
  * pull-to-refresh bounce (which moves the list backwards) would register as an upward
@@ -72,11 +112,22 @@ fun rememberChromeHidden(
     val currentOffset by rememberUpdatedState(scrollOffset)
     val currentCanScrollForward by rememberUpdatedState(canScrollForward)
 
+    // dp -> px once, here, rather than baked into the constants: a threshold has to be the
+    // same physical distance on a 2x phone and a 3.5x one, and a raw pixel count is not.
+    val density = LocalDensity.current
+    val hideThresholdPx = with(density) { HIDE_THRESHOLD_DP.dp.toPx() }
+    val revealThresholdPx = with(density) { REVEAL_THRESHOLD_DP.dp.toPx() }
+    val currentHideThreshold by rememberUpdatedState(hideThresholdPx)
+    val currentRevealThreshold by rememberUpdatedState(revealThresholdPx)
+
     LaunchedEffect(key) {
         var previous = currentOffset()
-        // Accumulates downward travel since the last direction change, so a slow scroll
-        // towards the threshold is not reset by every individual frame.
-        var downwardTravel = 0f
+        // Travel accumulated in the direction currently being counted. Zeroed whenever the
+        // direction reverses, so the threshold always describes *this* gesture rather than
+        // a total carried over from earlier ones.
+        var travel = 0f
+        // The direction [travel] belongs to: +1 downward, -1 upward, 0 undecided.
+        var direction = 0
 
         snapshotFlow { currentOffset() }
             .distinctUntilChanged()
@@ -94,7 +145,8 @@ fun rememberChromeHidden(
                 // Ignoring offset changes here freezes the bar for the duration, which is
                 // the honest reading: nothing on screen is actually scrolling.
                 if (!currentCanScrollForward()) {
-                    downwardTravel = 0f
+                    travel = 0f
+                    direction = 0
                     return@collect
                 }
 
@@ -102,7 +154,8 @@ fun rememberChromeHidden(
                 // moves the list backwards, which would otherwise read as an upward scroll
                 // and pop the bar in on every refresh gesture.
                 if (offset <= 0f) {
-                    downwardTravel = 0f
+                    travel = 0f
+                    direction = 0
                     hidden.value = false
                     return@collect
                 }
@@ -111,18 +164,35 @@ fun rememberChromeHidden(
                 // out - a page appended, a folder switched - not the user's finger. Clamping
                 // it keeps a page load from being mistaken for a deliberate fling.
                 val delta = rawDelta.coerceIn(-MAX_FRAME_DELTA_PX, MAX_FRAME_DELTA_PX)
+                if (delta == 0f) return@collect
 
                 when {
-                    // Upward by any amount: reveal immediately.
+                    // Upward: accumulate and reveal once past the (smaller) reveal threshold.
+                    //
+                    // Barely thresholded on purpose - see [REVEAL_THRESHOLD_DP]. It exists
+                    // only to swallow the pixel of pointer jitter and the settle frame that
+                    // every downward fling ends with, so that scrolling down does not flick
+                    // the bar in and out. A real reverse gesture crosses 8dp in a single
+                    // frame, so the bar still feels like it answers the moment the user asks.
                     delta < 0f -> {
-                        downwardTravel = 0f
-                        hidden.value = false
+                        if (direction != -1) {
+                            direction = -1
+                            travel = 0f
+                        }
+                        travel -= delta
+                        if (travel >= currentRevealThreshold) hidden.value = false
                     }
 
-                    // Downward: accumulate, then hide once past the threshold.
-                    delta > 0f -> {
-                        downwardTravel += delta
-                        if (downwardTravel >= HIDE_THRESHOLD_PX) hidden.value = true
+                    // Downward: accumulate, then hide once past the larger threshold.
+                    // Hiding is the surprise - the user did not ask for the bar to leave -
+                    // so it is the direction that has to be sure the gesture was deliberate.
+                    else -> {
+                        if (direction != 1) {
+                            direction = 1
+                            travel = 0f
+                        }
+                        travel += delta
+                        if (travel >= currentHideThreshold) hidden.value = true
                     }
                 }
             }

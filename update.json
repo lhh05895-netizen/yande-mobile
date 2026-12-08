@@ -1,6 +1,6 @@
 {
-  "version": "1.2.2",
-  "notes": "修复画师主页与收藏页画师卡片的相关问题，加载与切换更稳定。",
-  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.2.2/yande-mobile-1.2.2.apk",
-  "apkSize": 3580023
+  "version": "1.2.3",
+  "notes": "新增画师更新提醒：收藏的画师有新作品时，收藏页的画师卡片会显示红点，打开画师主页后自动清除。同时改进更新下载进度显示与列表顶栏折叠效果。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.2.3/yande-mobile-1.2.3.apk",
+  "apkSize": 3596411
 }

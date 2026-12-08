@@ -30,3 +30,10 @@ build/
 
 # IDE configuration is per-machine and should not be tracked
 /.idea/
+
+# Database snapshots pulled from a device while sanity-checking a migration. These are
+# a real user's data and are never part of the source tree; Room's own schema history
+# lives under app/schemas, which stays tracked.
+/*.db
+/*.db-wal
+/*.db-shm

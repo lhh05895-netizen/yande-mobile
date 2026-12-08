@@ -74,7 +74,8 @@ private fun UpdateDialogContent(
                     UpdateUiPhase.Checking -> "正在检查更新"
                     UpdateUiPhase.UpToDate -> "已是最新版本"
                     is UpdateUiPhase.Available -> "发现新版本 ${phase.release.version}"
-                    is UpdateUiPhase.Downloading -> "正在下载 ${phase.percent}%"
+                    is UpdateUiPhase.Downloading ->
+                    if (phase.isDeterminate) "正在下载 ${phase.percent}%" else "正在下载"
                     is UpdateUiPhase.Ready -> "准备安装"
                     is UpdateUiPhase.Failed -> "检查更新失败"
                     UpdateUiPhase.Idle -> ""
@@ -98,12 +99,30 @@ private fun UpdateDialogContent(
                     is UpdateUiPhase.Available -> ReleaseNotes(phase.release, currentVersion)
 
                     is UpdateUiPhase.Downloading ->
+                    if (phase.isDeterminate) {
                         LinearProgressIndicator(
                             progress = { phase.percent / 100f },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag(TAG_UPDATE_PROGRESS),
                         )
+                    } else {
+                        // No total size known, so an indeterminate bar plus the bytes received
+                        // is the honest report. A determinate bar pinned at 0 would claim no
+                        // progress had been made, which is the bug being replaced here.
+                        Column {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(TAG_UPDATE_PROGRESS),
+                            )
+                            Text(
+                                text = "已下载 ${formatReceived(phase.receivedBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
 
                     is UpdateUiPhase.Ready -> {
                         Text("安装包已下载完成。")
@@ -200,6 +219,18 @@ private fun ReleaseNotes(release: AvailableRelease, currentVersion: String) {
 /** Human-sized file size; the APK is a few MB, so KB/MB is the whole range that matters. */
 private fun formatSize(bytes: Long): String = when {
     bytes <= 0L -> "大小未知"
+    bytes < 1024 * 1024 -> "${(bytes / 1024).coerceAtLeast(1)} KB"
+    else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+/**
+ * Bytes received so far, for the indeterminate case.
+ *
+ * Distinct from [formatSize] on purpose: that one says "大小未知" for zero, which is right when
+ * describing a *total* and wrong when describing *how much has arrived* - a download that has
+ * just started has genuinely received nothing yet, and should say so rather than "unknown".
+ */
+private fun formatReceived(bytes: Long): String = when {
     bytes < 1024 * 1024 -> "${(bytes / 1024).coerceAtLeast(1)} KB"
     else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
 }

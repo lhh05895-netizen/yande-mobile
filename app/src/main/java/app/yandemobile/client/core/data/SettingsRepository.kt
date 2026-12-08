@@ -258,6 +258,22 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[KEY_FAVORITE_DOWNLOAD_EXCLUSIVE] = enabled }
     }
 
+    /**
+     * Whether to poll the site for new works by followed artists.
+     *
+     * Off by default, because turning it on is not free: each check costs one `tag.json`
+     * request **per followed artist**. A user with eighty artists would be sending eighty
+     * requests every time they opened the artist tab, which is neither invisible nor polite
+     * to the site. Making it opt-in means the cost is only ever paid by someone who asked
+     * for the feature and can turn it back off.
+     */
+    val checkArtistUpdates: Flow<Boolean> = dataStore.data
+        .map { it[KEY_CHECK_ARTIST_UPDATES] ?: false }
+
+    suspend fun setCheckArtistUpdates(enabled: Boolean) {
+        dataStore.edit { it[KEY_CHECK_ARTIST_UPDATES] = enabled }
+    }
+
     suspend fun setImageCacheProfile(profile: ImageCacheProfile) {
         dataStore.edit { it[KEY_IMAGE_CACHE_PROFILE] = profile.name }
     }
@@ -284,6 +300,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_FAVORITE_FOLDER = longPreferencesKey("favorite_folder")
         private val KEY_FAVORITE_DOWNLOAD_EXCLUSIVE =
             booleanPreferencesKey("favorite_download_exclusive")
+        private val KEY_CHECK_ARTIST_UPDATES = booleanPreferencesKey("check_artist_updates")
         private val KEY_GRID_STYLE = stringPreferencesKey("grid_style")
         private val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
         private val KEY_IMAGE_CACHE_PROFILE = stringPreferencesKey("image_cache_profile")
