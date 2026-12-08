@@ -3,10 +3,10 @@ package app.yandemobile.client.feature.favorite
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -22,17 +22,23 @@ import app.yandemobile.client.ui.theme.Spacing
  * It is not, however, the same content: cards here are information first and artwork second.
  *
  * @param onArtistClick opens the artist's detail screen.
+ * @param gridState the scroll state this list drives.
+ *
+ *   Hoisted rather than created here, for the same reason the picture grid's is: the page
+ *   bar is drawn by the shell and only the screen knows which list is on top. When this
+ *   composable owned its own state, the artist tab scrolled one list while the bar read
+ *   (and moved) the picture grid's - so the number never changed and every page button was
+ *   dead on this tab.
  */
 @Composable
 fun ArtistGrid(
     artists: List<FavoriteArtist>,
     onArtistClick: (FavoriteArtist) -> Unit,
+    gridState: LazyStaggeredGridState,
     modifier: Modifier = Modifier,
     /** Which rendition card covers request; follows the user's 列表画质 setting. */
     gridQuality: ImageQuality = ImageQuality.SAMPLE,
 ) {
-    val gridState = rememberLazyStaggeredGridState()
-
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(2),
         state = gridState,

@@ -106,20 +106,34 @@ class PostRepository(
      * the request fails. Moebooru normally always sends it, but a proxy or a future server
      * change could drop it, and a fabricated total would make the pager offer jumps that
      * land on an empty page. `null` degrades the pager to showing the current page only.
+     *
+     * @param extraTags narrower server-side filters layered on top of [tags], such as a
+     *   rating or a content blacklist (`-rating:questionable`). They have to be part of the
+     *   probe for the count to describe the same list the grid is showing: a count taken
+     *   without them is a count of a different search, and the pager would print a
+     *   denominator larger than the pages the grid can actually reach.
      */
     suspend fun getTotalPages(
         tags: String?,
         pageSize: Int = YandeApiService.DEFAULT_PAGE_SIZE,
         forceRefresh: Boolean = false,
+        extraTags: List<String> = emptyList(),
     ): Result<Int?> {
-        val key = tags?.takeIf { it.isNotBlank() }.orEmpty()
+        // The extra tags are part of the cache key, otherwise the unrestricted probe's
+        // answer would be served for a restricted search (or the other way round).
+        val probeTags = (listOfNotNull(tags?.takeIf { it.isNotBlank() }) + extraTags)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .takeIf { it.isNotEmpty() }
+        val key = probeTags.orEmpty()
         if (!forceRefresh) {
             totalPageCache[key]?.let { return Result.success(it) }
         }
 
         return runCatching {
             withContext(ioDispatcher) {
-                val response = api.getPostCountProbe(tags = key.ifBlank { null }, limit = 1)
+                val response = api.getPostCountProbe(tags = probeTags, limit = 1)
                 val total = response.headers()[TOTAL_COUNT_HEADER]?.trim()?.toLongOrNull()
                     ?: return@withContext null
 

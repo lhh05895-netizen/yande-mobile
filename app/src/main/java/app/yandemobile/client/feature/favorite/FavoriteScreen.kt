@@ -85,7 +85,9 @@ import app.yandemobile.client.ui.components.headerBarColors
 import app.yandemobile.client.ui.components.LoadingBox
 import app.yandemobile.client.ui.components.StatusBarScrim
 import app.yandemobile.client.ui.components.PAGER_PAGE_SIZE
+import app.yandemobile.client.ui.components.PagerUiState
 import app.yandemobile.client.ui.components.indexOfPage
+import app.yandemobile.client.ui.components.pageCountOf
 import app.yandemobile.client.ui.components.rememberChromeHidden
 import app.yandemobile.client.ui.components.rememberVisiblePage
 import app.yandemobile.client.ui.components.scrollOffsetOf
@@ -160,10 +162,15 @@ fun FavoriteScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     // The grid's scroll state lives here so the pager can both read the visible page from
-    // it and move it when a jump is requested. It is 
+    // it and move it when a jump is requested. It is
     // the same state the LazyStaggeredGrid would otherwise create internally, so scroll
     // behaviour (fling, overscroll, saved position) is unchanged.
+    //
+    // One state per tab, never shared. The two lists hold different content and different
+    // lengths, so carrying a position across the switch would land the user mid-list on a
+    // collection they had not scrolled, and each tab needs its own page number anyway.
     val gridState = rememberLazyStaggeredGridState()
+    val artistGridState = rememberLazyStaggeredGridState()
     val jumpBus = LocalPagerJumpBus.current
 
     // Only the pending action lives here; the repository still owns the write.
@@ -280,49 +287,74 @@ fun FavoriteScreen(
         )
     }
 
-    // The page the grid is showing, derived from scroll position. `uiState.posts` is the
-    // stable key: switching folders replaces the list, which correctly resets to page 1.
+    // Which list the pager is describing. The artist tab scrolls its own grid, so reading
+    // the picture grid's state there reported page 1 for ever and made every button a no-op.
+    val showingArtists = uiState.category == FavoriteCategory.ARTISTS
+    val activeGridState = if (showingArtists) artistGridState else gridState
+    // Per-tab list size, used by both the visible page and the jump clamp below.
+    val activeItemCount = if (showingArtists) uiState.artists.size else uiState.posts.size
+
+    // The page the grid is showing, derived from scroll position. Keyed on what is actually
+    // on screen: switching tabs or folders replaces the list, which resets to page 1.
     val visiblePage by rememberVisiblePage(
-        firstVisibleItemIndex = { gridState.firstVisibleItemIndex },
-        itemCount = { gridState.layoutInfo.totalItemsCount },
-        key = uiState.posts,
+        firstVisibleItemIndex = { activeGridState.firstVisibleItemIndex },
+        itemCount = { activeGridState.layoutInfo.totalItemsCount },
+        key = if (showingArtists) uiState.artists else uiState.posts,
     )
 
     val chromeHidden by rememberChromeHidden(
         scrollOffset = {
             scrollOffsetOf(
-                gridState.firstVisibleItemIndex,
-                gridState.firstVisibleItemScrollOffset,
+                activeGridState.firstVisibleItemIndex,
+                activeGridState.firstVisibleItemScrollOffset,
             )
         },
-        key = uiState.posts,
+        key = if (showingArtists) uiState.artists else uiState.posts,
         // Stops the end-of-list jitter from reading as an upward flick: once the grid has
         // no room ahead, its offset is bounce, not movement.
-        canScrollForward = { gridState.canScrollForward },
+        canScrollForward = { activeGridState.canScrollForward },
     )
 
-    val pager = uiState.pagerState(visibleIndex = (visiblePage - 1) * PAGER_PAGE_SIZE)
+    // One page source per tab: pictures have their own pager (local, 40 per page) and so do
+    // the saved artists. Both are entirely local collections, so neither has anything to
+    // fetch and the full list is already in memory.
+    val pager = if (showingArtists) {
+        val artistPages = pageCountOf(uiState.artists.size)
+        PagerUiState(
+            currentPage = visiblePage.coerceAtMost(artistPages),
+            totalPages = artistPages,
+            hasPrevious = visiblePage > 1,
+            hasNext = visiblePage < artistPages,
+            lastLoadedPage = artistPages,
+        )
+    } else {
+        uiState.pagerState(visibleIndex = (visiblePage - 1) * PAGER_PAGE_SIZE)
+    }
     // Top and bottom chrome share one signal: a single downward gesture sends both away,
     // and a single upward one brings both back. They are the same kind of surface - a strip
     // that costs images without showing any - so letting them disagree would only look
     // like one of them was stuck.
     PublishChrome(pager = pager, hidden = chromeHidden, topBarHidden = chromeHidden)
 
-    // A jump only ever moves the scroll position here: favourites are entirely local, so
-    // there is nothing to fetch and the full list is already in memory.
+    // A jump only ever moves the scroll position here: both collections are entirely local,
+    // so there is nothing to fetch and the full list is already in memory.
     //
-    // The current post count is read through `rememberUpdatedState`, not captured from
-    // `uiState` directly. `LaunchedEffect(jumpBus)` is keyed on the bus, which never
-    // changes - so the collecting coroutine starts once, on the frame where the favourites
-    // list is still empty, and a plain `uiState.posts.size` would be frozen at 0 forever.
-    // `coerceIn(0, 0)` then pinned every jump to item 0, which is why "next page" did
-    // nothing from page 1 but appeared to work once the user had scrolled forward by hand.
-    val postCount by rememberUpdatedState(uiState.posts.size)
+    // The count and the target grid are read through `rememberUpdatedState`, not captured
+    // from `uiState`. `LaunchedEffect(jumpBus)` is keyed on the bus, which never changes -
+    // so the collecting coroutine starts once, on the frame where the list is still empty,
+    // and a plain `uiState.posts.size` would be frozen at 0 forever. `coerceIn(0, 0)` then
+    // pinned every jump to item 0, which is why "next page" did nothing from page 1 but
+    // appeared to work once the user had scrolled forward by hand.
+    //
+    // The tab matters too: jumping while the artist tab is showing must move the artist
+    // grid, not the picture grid that is not in the tree.
+    val itemCount by rememberUpdatedState(activeItemCount)
+    val targetGridState by rememberUpdatedState(activeGridState)
     LaunchedEffect(jumpBus) {
         jumpBus.requests.collect { target ->
             val index = indexOfPage(target)
-                .coerceIn(0, (postCount - 1).coerceAtLeast(0))
-            gridState.scrollToItem(index)
+                .coerceIn(0, (itemCount - 1).coerceAtLeast(0))
+            targetGridState.scrollToItem(index)
         }
     }
 
@@ -412,6 +444,7 @@ fun FavoriteScreen(
                             ArtistGrid(
                                 artists = uiState.artists,
                                 gridQuality = gridQuality,
+                                gridState = artistGridState,
                                 onArtistClick = onArtistClick,
                             )
                         }

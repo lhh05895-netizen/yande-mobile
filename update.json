@@ -1,6 +1,6 @@
 {
-  "version": "1.2.1",
-  "notes": "新增画师主页与关注画师：可按画师查看作品、收藏画师并在收藏页分类浏览；收藏页支持分类与画师卡片切换；新增加载画质与缓存占用管理。",
-  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.2.1/yande-mobile-1.2.1.apk",
-  "apkSize": 3580027
+  "version": "1.2.2",
+  "notes": "修复画师主页与收藏页画师卡片的相关问题，加载与切换更稳定。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.2.2/yande-mobile-1.2.2.apk",
+  "apkSize": 3580023
 }

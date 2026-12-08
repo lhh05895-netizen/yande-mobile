@@ -45,9 +45,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,10 +75,7 @@ import app.yandemobile.client.ui.components.EmptyView
 import app.yandemobile.client.ui.components.LoadingBox
 import app.yandemobile.client.ui.components.MessageHost
 import app.yandemobile.client.ui.components.MessageHostAlignment
-import app.yandemobile.client.ui.components.PagerUiState
 import app.yandemobile.client.ui.components.indexOfPage
-import app.yandemobile.client.ui.components.pageCountOf
-import app.yandemobile.client.ui.components.rememberVisiblePage
 import app.yandemobile.client.ui.navigation.LocalPagerJumpBus
 import app.yandemobile.client.ui.navigation.PublishChrome
 import app.yandemobile.client.ui.theme.Radius
@@ -84,6 +83,7 @@ import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * A followed artist's own screen.
@@ -112,6 +112,7 @@ fun ArtistDetailRoute(
         onBack = onBack,
         onPostClick = onPostClick,
         onLoadMore = viewModel::loadNextPage,
+        onGoToPage = viewModel::goToPage,
         onRetry = viewModel::retry,
         onOpenCoverPicker = viewModel::openCoverPicker,
         onDismissCoverPicker = viewModel::dismissCoverPicker,
@@ -132,6 +133,8 @@ fun ArtistDetailScreen(
     onBack: () -> Unit,
     onPostClick: (List<Post>, Int) -> Unit,
     onLoadMore: () -> Unit,
+    /** Fetches [page] for the pager; pages already in memory are scrolled to instead. */
+    onGoToPage: (Int) -> Unit,
     onRetry: () -> Unit,
     onOpenCoverPicker: () -> Unit,
     onDismissCoverPicker: () -> Unit,
@@ -152,42 +155,68 @@ fun ArtistDetailScreen(
     // grid uses.
     val gridState = rememberLazyStaggeredGridState()
 
-    // A page here is one screenful of works, counted the same way the other grids count
-    // theirs, so the bar reads the same number in the same place on every screen.
-    val visiblePage by rememberVisiblePage(
-        firstVisibleItemIndex = { gridState.firstVisibleItemIndex },
-        itemCount = { gridState.layoutInfo.totalItemsCount },
-        key = uiState.artistName,
-    )
+    // The first item actually on screen. `derivedStateOf` so the page number only recomposes
+    // the bar when the index changes rather than on every scroll frame.
+    val visibleIndex by remember {
+        derivedStateOf { gridState.firstVisibleItemIndex }
+    }
 
-    // The works list pages in as the user scrolls, so the bar reports the loaded extent
-    // rather than a total the client cannot know up front: `lastLoadedPage` is how far the
-    // pager may jump, and `totalPages` stays null until the server says there is no more.
-    val loadedPages = pageCountOf(uiState.posts.size)
-    val pager = PagerUiState(
-        currentPage = visiblePage,
-        totalPages = if (uiState.reachedEnd) loadedPages else null,
-        hasPrevious = visiblePage > 1,
-        hasNext = !uiState.reachedEnd || visiblePage < loadedPages,
-        isLoading = uiState.isLoading,
-        lastLoadedPage = loadedPages,
-    )
+    // Page numbers come from the ViewModel, which recorded where each server page actually
+    // landed. They used to be derived here by dividing the grid index by the pager's
+    // screen-chunk size, which ignored both the 40-row page size actually requested and the
+    // full-span header item at index 0 - so a 400-work artist reported a single page, and
+    // every jump landed a row short.
+    val pager = uiState.pagerState(visibleIndex = visibleIndex)
     PublishChrome(pager = pager, hidden = false)
 
-    // A jump only moves the scroll position: the works already loaded are all in memory,
-    // and asking for page 7 of a list that has only fetched two would just show an empty
-    // screen. Clamped for exactly that reason.
+    // A jump asks the ViewModel for the page first and only then moves the scroll position:
+    // pages that are already in memory scroll immediately, and pages that are not are fetched
+    // (target plus its predecessor, so scrolling back up still finds real works). Merely
+    // scrolling - which is what this did - pinned every jump to the handful of pages the
+    // scroll had happened to fetch, so the bar went dead past them.
     //
-    // `+ 1` because this grid's first item is the artist header, which spans both columns
-    // and is not a work. Without the offset every jump landed one work short, and the last
-    // page of a short list clamped to something already on screen.
+    // The page that is waiting for its data lives here rather than in the ViewModel: it is a
+    // view concern ("scroll once this arrives") and would outlive the screen otherwise.
+    var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
+
+    // Scrolls to [target] if it is loaded, and otherwise asks for it and remembers to scroll
+    // when it lands. Reads the latest state through `rememberUpdatedState` because
+    // `LaunchedEffect(jumpBus)` starts once, on the frame where the list is still empty; a
+    // captured `uiState` would freeze at that first value forever.
+    val scope = rememberCoroutineScope()
+    val currentUiState by rememberUpdatedState(uiState)
+    val currentOnGoToPage by rememberUpdatedState(onGoToPage)
+    val jumpToPage: (Int) -> Unit = { target ->
+        val index = currentUiState.indexOfPageStart(target)
+        if (index != null) {
+            // `+1` because item 0 is the full-span header, not a work.
+            val lastIndex = (gridState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            scope.launch {
+                gridState.scrollToItem((index + HEADER_ITEM_COUNT).coerceIn(0, lastIndex))
+            }
+        } else {
+            pendingJumpPage = target
+            currentOnGoToPage(target)
+        }
+    }
+
     val jumpBus = LocalPagerJumpBus.current
     LaunchedEffect(jumpBus) {
         jumpBus.requests.collect { target ->
-            val lastIndex = (gridState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-            val workIndex = indexOfPage(target) + HEADER_ITEM_COUNT
-            gridState.scrollToItem(workIndex.coerceIn(0, lastIndex))
+            // Nothing fetched yet (first frame): there is no page to move to.
+            if (currentUiState.pageStarts.isEmpty()) return@collect
+            jumpToPage(target)
         }
+    }
+
+    // Completes a fetched jump: scrolls to the page the moment its rows arrive. Keyed on the
+    // boundary map so it runs only when the list's shape actually changed.
+    LaunchedEffect(uiState.pageStarts) {
+        val target = pendingJumpPage ?: return@LaunchedEffect
+        val index = uiState.indexOfPageStart(target) ?: return@LaunchedEffect
+        val lastIndex = (gridState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+        gridState.scrollToItem((index + HEADER_ITEM_COUNT).coerceIn(0, lastIndex))
+        pendingJumpPage = null
     }
 
     LaunchedEffect(uiState.message) {
