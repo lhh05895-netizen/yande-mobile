@@ -17,6 +17,7 @@ import app.yandemobile.client.core.data.FavoriteRequest
 import app.yandemobile.client.core.data.GallerySession
 import app.yandemobile.client.core.data.PostRepository
 import app.yandemobile.client.core.data.SettingsRepository
+import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.model.RankingKey
 import app.yandemobile.client.core.model.RankingPeriod
@@ -26,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -122,11 +124,20 @@ class RankingViewModel(
             }
         }
         viewModelScope.launch {
-            settings.downloadCollection.collect { id ->
+            // Derived from the preference AND the collection list together. Validating the
+            // stored id against `_uiState.value.downloadCollections` as the preference
+            // arrived was a race: on a cold start the list is still empty, every id failed
+            // to resolve, and a plain download tap silently landed in the default collection
+            // instead of the user's choice. `combine` waits for both first emissions.
+            combine(
+                settings.downloadCollection,
+                collections.observeCollections(),
+            ) { stored, all ->
                 // Validated against the live list so a deleted collection does not leave the
                 // picker ticking a row that no longer exists.
-                val resolved = _uiState.value.downloadCollections
-                    .firstOrNull { it.id == id }?.id ?: 0L
+                all.firstOrNull { it.id == stored }?.id
+                    ?: DownloadCollectionEntity.DEFAULT_COLLECTION_ID
+            }.collect { resolved ->
                 _uiState.update { it.copy(downloadCollectionId = resolved) }
             }
         }
@@ -222,6 +233,22 @@ class RankingViewModel(
     fun goNext() {
         val next = RankingKey.next(_uiState.value.key) ?: return
         load(next)
+    }
+
+    /**
+     * Jumps to an arbitrary calendar date, keeping the current period kind.
+     *
+     * The stepper is fine for the last few days but not for "the March 2024 month list",
+     * which is otherwise tens of taps. [RankingKey.at] clamps a future date to the current
+     * period, so a picker that let one through still lands somewhere valid.
+     */
+    fun selectDate(year: Int, month: Int, day: Int) {
+        load(RankingKey.at(_uiState.value.key.period, year, month, day))
+    }
+
+    /** Returns to the period currently in progress, of whatever kind is selected. */
+    fun goToCurrent() {
+        load(RankingKey.current(_uiState.value.key.period))
     }
 
     fun retry() {

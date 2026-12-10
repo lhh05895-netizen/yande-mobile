@@ -17,6 +17,7 @@ import app.yandemobile.client.core.data.ImageCacheProfile
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.data.ThemeMode
 import app.yandemobile.client.core.database.DatabaseBackup
+import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.util.ImageCacheManager
 import app.yandemobile.client.core.util.ImageLoaderProvider
@@ -100,7 +101,8 @@ data class AppSettingsUiState(
     val checkArtistUpdates: Boolean = false,
 ) {
     val downloadCollectionName: String
-        get() = downloadCollections.firstOrNull { it.id == downloadCollectionId }?.name ?: "默认"
+        get() = downloadCollections.firstOrNull { it.id == downloadCollectionId }?.name
+            ?: DownloadCollectionEntity.DEFAULT_DISPLAY_NAME
 }
 
 class ThemeViewModel(

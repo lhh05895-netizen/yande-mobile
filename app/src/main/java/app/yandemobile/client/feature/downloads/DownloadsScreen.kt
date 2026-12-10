@@ -703,7 +703,10 @@ private fun DestinationRow(
                 onClick = onClear,
                 modifier = Modifier.testTag(TAG_COLLECTION_FOLDER_CLEAR),
             ) {
-                Text("默认")
+                // "恢复默认目录", not "默认": the button clears a custom folder and falls
+                // back to the derived one, and a bare "默认" read as "apply the default"
+                // with no hint that it was a reset.
+                Text("恢复默认目录")
             }
         }
         TextButton(
@@ -806,7 +809,7 @@ private fun DeleteCollectionDialog(
             // Explicit about the files surviving: the single most likely worry here is
             // "will this delete my pictures".
             Text(
-                "其中的 ${collection.count} 条下载记录会移回默认集合。\n\n" +
+                "其中的 ${collection.count} 条下载记录会移回全部下载。\n\n" +
                     "已经下载的图片文件不会被删除，仍保留在相册的 Pictures/${collection.storageName} 目录中。",
             )
         },

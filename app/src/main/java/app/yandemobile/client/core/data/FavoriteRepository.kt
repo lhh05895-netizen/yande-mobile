@@ -137,7 +137,11 @@ class FavoriteRepository(
                 add(
                     FavoriteFolder(
                         id = FavoriteFolderEntity.DEFAULT_FOLDER_ID,
-                        name = "全部收藏",
+                        // Plain "全部收藏": the count really is every favourite, and the name
+                        // says exactly that. This bucket is also where an unfiled save lands,
+                        // but the picker sheet already spells that out underneath the row, so
+                        // the title does not need to carry it.
+                        name = FavoriteFolderEntity.DEFAULT_DISPLAY_NAME,
                         count = total,
                     )
                 )

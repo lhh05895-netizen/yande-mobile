@@ -1,6 +1,6 @@
 {
-  "version": "1.2.3",
-  "notes": "新增画师更新提醒：收藏的画师有新作品时，收藏页的画师卡片会显示红点，打开画师主页后自动清除。同时改进更新下载进度显示与列表顶栏折叠效果。",
-  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.2.3/yande-mobile-1.2.3.apk",
-  "apkSize": 3596411
+  "version": "1.2.4",
+  "notes": "优化网络连接：图片与接口共用连接，切换页面和滚动加载明显更快；排行页新增日期选择，可直接跳转到任意日期，无需逐月翻动。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.2.4/yande-mobile-1.2.4.apk",
+  "apkSize": 3769035
 }

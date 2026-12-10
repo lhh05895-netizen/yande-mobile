@@ -383,7 +383,7 @@ class DownloadsViewModel(
                     if (selectedCollection.value == id) {
                         selectCollection(DownloadCollectionEntity.DEFAULT_COLLECTION_ID)
                     }
-                    message.value = "已删除，其中的下载记录已移回默认集合"
+                    message.value = "已删除，其中的下载记录已移回全部下载"
                 }
                 .onFailure { message.value = it.message ?: "删除失败" }
         }

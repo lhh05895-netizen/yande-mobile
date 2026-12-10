@@ -23,14 +23,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +81,7 @@ import app.yandemobile.client.ui.navigation.PublishChrome
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
+import java.util.Calendar
 
 /**
  * Popular list for one calendar period.
@@ -116,6 +122,8 @@ fun RankingRoute(
         onSelectPeriod = viewModel::selectPeriod,
         onPrevious = viewModel::goPrevious,
         onNext = viewModel::goNext,
+        onSelectDate = viewModel::selectDate,
+        onGoToCurrent = viewModel::goToCurrent,
         onRetry = viewModel::retry,
         onRefresh = viewModel::refresh,
         onPostClick = { posts, index ->
@@ -141,6 +149,10 @@ fun RankingScreen(
     onSelectPeriod: (RankingPeriod) -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    /** Jumps straight to a picked calendar date, keeping the current period kind. */
+    onSelectDate: (year: Int, month: Int, day: Int) -> Unit = { _, _, _ -> },
+    /** Returns from a picked date to the period in progress. */
+    onGoToCurrent: () -> Unit = {},
     onRetry: () -> Unit,
     /** Re-fetches the current period, ignoring the session cache. */
     onRefresh: () -> Unit = onRetry,
@@ -416,6 +428,8 @@ fun RankingScreen(
                 onSelectPeriod = onSelectPeriod,
                 onPrevious = onPrevious,
                 onNext = onNext,
+                onSelectDate = onSelectDate,
+                onGoToCurrent = onGoToCurrent,
             )
         }
     }
@@ -469,7 +483,26 @@ private fun PeriodBar(
     onSelectPeriod: (RankingPeriod) -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    onSelectDate: (year: Int, month: Int, day: Int) -> Unit,
+    onGoToCurrent: () -> Unit,
 ) {
+    var pickerOpen by remember { mutableStateOf(false) }
+
+    if (pickerOpen) {
+        RankingDatePicker(
+            initialKey = uiState.key,
+            onDismiss = { pickerOpen = false },
+            onPick = { year, month, day ->
+                pickerOpen = false
+                onSelectDate(year, month, day)
+            },
+            onGoToCurrent = {
+                pickerOpen = false
+                onGoToCurrent()
+            },
+        )
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -499,15 +532,30 @@ private fun PeriodBar(
                 modifier = Modifier.testTag(TAG_RANKING_PREV),
             )
 
-            Text(
-                text = uiState.periodLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+            // The label doubles as the entry point for the date picker. Stepping is fine for
+            // the last few periods, but reaching a month a year back that way is dozens of
+            // taps - so the date is tappable and opens a calendar.
+            Box(
                 modifier = Modifier
-                    .padding(horizontal = 2.dp)
+                    .clip(Radius.chipShape)
+                    .clickable { pickerOpen = true }
+                    .padding(horizontal = 2.dp, vertical = Spacing.xs)
                     .testTag(TAG_RANKING_LABEL),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = uiState.periodLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (uiState.key.isCurrent()) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        // A past period is a state worth noticing: the list on screen is not
+                        // today's, and the tint is the only cue that it was stepped away.
+                        MaterialTheme.colorScheme.primary
+                    },
+                    maxLines = 1,
+                )
+            }
 
             StepperButton(
                 icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -517,6 +565,87 @@ private fun PeriodBar(
                 modifier = Modifier.testTag(TAG_RANKING_NEXT),
             )
         }
+    }
+}
+
+/**
+ * Calendar for jumping to an arbitrary period.
+ *
+ * Always wraps the chosen date in a [RankingKey] of the current period kind, so the picker
+ * never has to know whether it is feeding a daily, weekly or monthly list - a week anchors on
+ * any date inside it, a month ignores the day entirely.
+ */
+@Composable
+private fun RankingDatePicker(
+    initialKey: RankingKey,
+    onDismiss: () -> Unit,
+    onPick: (year: Int, month: Int, day: Int) -> Unit,
+    onGoToCurrent: () -> Unit,
+) {
+    // Seeded from the period on screen, so reopening the picker resumes where the user is
+    // rather than at today. Calendar avoids java.time, which needs API 26 and this app
+    // still supports 24.
+    val initialMillis = remember(initialKey) { initialKey.calendar().timeInMillis }
+    val nowMillis = remember { System.currentTimeMillis() }
+    val maxYear = remember { Calendar.getInstance()[Calendar.YEAR] }
+
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = initialMillis,
+        // The site has no rankings before it existed, and none for periods that have not
+        // happened yet - a future date would return an empty list that reads as a broken
+        // screen, so both ends are clamped.
+        yearRange = MIN_RANKING_YEAR..maxYear,
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                utcTimeMillis <= nowMillis
+
+            override fun isSelectableYear(year: Int): Boolean = year <= maxYear
+        },
+    )
+
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val picked = state.selectedDateMillis
+                    if (picked == null) {
+                        onDismiss()
+                    } else {
+                    val date = Calendar.getInstance().apply { timeInMillis = picked }
+                        onPick(
+                            date.get(Calendar.YEAR),
+                            date.get(Calendar.MONTH) + 1,
+                            date.get(Calendar.DAY_OF_MONTH),
+                        )
+                    }
+                },
+                enabled = state.selectedDateMillis != null,
+            ) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onGoToCurrent) { Text("回到当前") }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    ) {
+        DatePicker(
+            state = state,
+            title = {
+                Text(
+                    text = when (initialKey.period) {
+                        RankingPeriod.DAY -> "选择日期"
+                        RankingPeriod.WEEK -> "选择一周中的任意一天"
+                        RankingPeriod.MONTH -> "选择月份"
+                    },
+                    modifier = Modifier.padding(start = 24.dp, top = 16.dp),
+                )
+            },
+            showModeToggle = false,
+        )
     }
 }
 
@@ -615,3 +744,12 @@ const val TAG_PERIOD_BAR = "ranking_period_bar"
 const val TAG_RANKING_PREV = "ranking_prev"
 const val TAG_RANKING_NEXT = "ranking_next"
 const val TAG_RANKING_LABEL = "ranking_label"
+
+/**
+ * Oldest year the date picker offers.
+ *
+ * yande.re has no popular lists from before it existed; picking earlier would only ever
+ * land on an empty screen. Kept as a single named constant so widening the range later is
+ * a one-line change rather than a magic number hunt.
+ */
+private const val MIN_RANKING_YEAR = 2007

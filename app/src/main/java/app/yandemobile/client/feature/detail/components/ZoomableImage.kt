@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,12 +30,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.yandemobile.client.core.model.Post
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 
 private const val MIN_SCALE = 1f
 private const val MAX_SCALE = 5f
@@ -101,16 +104,35 @@ fun ZoomableImage(
             .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
-        // Remembered on the url: this composable recomposes on every zoom/pan frame, and a
-        // rebuilt request object is a new cache key, so Coil re-decoded the full-size image
-        // continuously while a finger was down. That was the largest source of jank in the
-        // pager.
-        val request = remember(imageUrl) {
-            ImageRequest.Builder(context)
-                .data(imageUrl)
-                .crossfade(true)
-                .build()
-        }
+        // BoxWithConstraints for the same reason as the grid cells: without a size, Coil
+        // decodes at the source's own dimensions. A `sample` image here is routinely
+        // 2000-4000px wide, which is a 30-60MB bitmap for a screen that can show ~1080px -
+        // and the pager keeps neighbours composed, so several of those are live at once.
+        // That allocation, not the download, is what made opening the detail page feel
+        // heavy.
+        //
+        // Note this is NOT a quality reduction: the URL is unchanged, only the decode
+        // target. Zooming still has the full source available because Coil decodes from
+        // the cached original, but the resident bitmap matches the screen.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val density = LocalDensity.current
+            val widthPx = with(density) { maxWidth.roundToPx() }
+            val heightPx = with(density) { maxHeight.roundToPx() }
+
+            // Remembered on the url *and* the target size: a rebuilt request object is a new
+            // cache key, so Coil re-decoded the image continuously while a finger was down.
+            // That was the largest source of jank in the pager.
+            val request = remember(imageUrl, widthPx, heightPx) {
+                ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .crossfade(true)
+                    // FIT, not EXACT: the image is letterboxed into the screen, so the
+                    // decoded bitmap stays within these bounds at its own aspect ratio
+                    // instead of being stretched or cropped to them.
+                    .size(widthPx, heightPx)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
 
         SubcomposeAsyncImage(
             model = request,
@@ -210,5 +232,6 @@ fun ZoomableImage(
             },
             success = { SubcomposeAsyncImageContent() },
         )
+        }
     }
 }

@@ -3,6 +3,7 @@ package app.yandemobile.client.core.network
 import app.yandemobile.client.BuildConfig
 import app.yandemobile.client.core.update.UpdateApi
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -31,6 +32,44 @@ object YandeNetworkModule {
 
     /** Kept short: a dead route should fail fast and let the next address be tried. */
     private const val CONNECT_TIMEOUT_SECONDS = 10L
+
+    /**
+     * How many idle connections the pool may hold.
+     *
+     * Five is OkHttp's own default and is deliberately unchanged. Raising it would only
+     * matter for a burst of parallel requests, which is exactly the load this app must not
+     * add to a struggling VPN route - see the note on [KEEP_ALIVE_MINUTES].
+     */
+    private const val KEEP_ALIVE_CONNECTIONS = 5
+
+    /**
+     * How long an idle connection stays in the pool. OkHttp defaults to 5.
+     *
+     * Doubled because of what the per-phase timings showed on a stalling VPN route: a TLS
+     * handshake cost 766-2707ms, while the same request reusing a pooled connection answered
+     * in 336-511ms. Every reconnect therefore costs the user one to three seconds, and the
+     * default five-minute expiry was paying that repeatedly during ordinary browsing.
+     *
+     * Ten minutes is a balance rather than a maximum: long enough to span a typical reading
+     * session without a re-handshake, short enough that a genuinely stale route is not kept
+     * alive indefinitely. [PING_INTERVAL_SECONDS] is what catches a connection that dies
+     * inside that window.
+     */
+    private const val KEEP_ALIVE_MINUTES = 10L
+
+    /**
+     * HTTP/2 PING cadence.
+     *
+     * A VPN's NAT can silently drop a mapping while the socket still looks healthy to the
+     * kernel, so a request written into it never gets an answer - indistinguishable from a
+     * hang until `readTimeout` fires 30 seconds later. Pinging every 30s turns that into a
+     * failed stream the pool can evict, so the next request dials fresh instead of waiting
+     * out a timeout the user experiences as a frozen screen.
+     *
+     * Only applies to HTTP/2 (the negotiated protocol in every measured call); HTTP/1.1
+     * ignores it, so this cannot break a fallback path.
+     */
+    private const val PING_INTERVAL_SECONDS = 30L
 
     private const val ACCEPT_HEADER = "Accept"
 
@@ -102,6 +141,21 @@ object YandeNetworkModule {
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
+            // Measured on a VPN route that stalls: TLS handshakes cost 766-2707ms while the
+            // same request over a reused connection answers its first byte in 336-511ms. The
+            // bottleneck is therefore paying TLS per new connection, not bandwidth, so the
+            // cheapest large win is to keep connections alive longer and to notice a dead
+            // one quickly.
+            //
+            // Keep-alive 10 minutes, not the default 5. Each avoided handshake saves the
+            // 0.8-2.7s measured above, and reconnect frequency is what made a working node
+            // degrade over time.
+            .connectionPool(ConnectionPool(KEEP_ALIVE_CONNECTIONS, KEEP_ALIVE_MINUTES, TimeUnit.MINUTES))
+            // HTTP/2 PING every 30s. A VPN's NAT can drop a mapping while the socket still
+            // looks alive to the kernel, which is indistinguishable from a hang until
+            // readTimeout fires 30s later. A ping turns that into a failure the pool can
+            // evict, so the next request dials fresh instead of waiting out the timeout.
+            .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
 
         if (enableLogging) {
             builder.addInterceptor(

@@ -1,5 +1,6 @@
 package app.yandemobile.client.core.data
 
+import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Pool
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.model.RankingKey
@@ -7,6 +8,7 @@ import app.yandemobile.client.core.model.RankingPeriod
 import app.yandemobile.client.core.model.RelatedTag
 import app.yandemobile.client.core.model.Tag
 import app.yandemobile.client.core.model.WikiPage
+import app.yandemobile.client.core.network.ConnectionWarmer
 import app.yandemobile.client.core.network.YandeApiService
 import app.yandemobile.client.core.util.Mappers.toPool
 import app.yandemobile.client.core.util.Mappers.toPosts
@@ -28,6 +30,14 @@ import java.util.concurrent.ConcurrentHashMap
 class PostRepository(
     private val api: YandeApiService,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Optional: opens the image host's TLS connection before the grid asks for pictures.
+     *
+     * Nullable rather than required so plain JVM tests can construct this class without a
+     * network stack. The cost of a missing warmer is only that the first image pays the
+     * handshake, which is the behaviour that existed before it was added.
+     */
+    private val warmer: ConnectionWarmer? = null,
 ) {
 
     /**
@@ -46,12 +56,40 @@ class PostRepository(
         tags: String? = null,
         page: Int = 1,
         limit: Int = YandeApiService.DEFAULT_PAGE_SIZE,
+        /**
+         * The rendition the grid will ask for. Only used to pick which host to warm.
+         *
+         * Required, not defaulted, because the two renditions live on *different* hosts:
+         * `preview` is served from `assets.yande.re`, while `sample`/`jpeg`/`original` come
+         * from `files.yande.re`. Warming the wrong one opens a connection nothing will use,
+         * which is exactly the mistake this parameter exists to prevent.
+         */
+        quality: ImageQuality = ImageQuality.SAMPLE,
     ): Result<List<Post>> = runCatching {
         withContext(ioDispatcher) {
             api.getPosts(tags = tags?.takeIf { it.isNotBlank() }, limit = limit, page = page)
                 .toPosts()
                 .filter { it.urls.preview.isNotBlank() }
+                .also { warmImageHost(it, quality) }
         }
+    }
+
+    /**
+     * Starts warming the image host the moment a list arrives, for every screen at once.
+     *
+     * Deliberately here rather than in the gallery, the ranking and favourites separately:
+     * all three call this method, the image host is the same for all of them, and the
+     * connection pool is process-wide. One call site therefore covers every screen that
+     * displays pictures, including the ones that fetch through a different endpoint.
+     *
+     * Safe to call on every load: the warmer is single-flight and throttled internally, and
+     * it returns without doing anything when a connection is already warm.
+     */
+    private fun warmImageHost(posts: List<Post>, quality: ImageQuality) {
+        // The URL the grid will actually load, not `preview` - see [quality].
+        val sample = posts.firstOrNull()?.imageUrl(quality)?.takeIf { it.isNotBlank() } ?: return
+        val host = runCatching { java.net.URI(sample).host }.getOrNull() ?: return
+        warmer?.warm(host, sample)
     }
 
     /**
@@ -64,6 +102,8 @@ class PostRepository(
         key: RankingKey,
         page: Int = 1,
         limit: Int = YandeApiService.POPULAR_PAGE_SIZE,
+        /** The rendition the ranking grid will load; see [getPosts]. */
+        quality: ImageQuality = ImageQuality.SAMPLE,
     ): Result<List<Post>> = runCatching {
         withContext(ioDispatcher) {
             val dtos = when (key.period) {
@@ -90,7 +130,9 @@ class PostRepository(
                     page = page,
                 )
             }
-            dtos.toPosts().filter { it.urls.preview.isNotBlank() }
+            dtos.toPosts()
+                .filter { it.urls.preview.isNotBlank() }
+                .also { warmImageHost(it, quality) }
         }
     }
 

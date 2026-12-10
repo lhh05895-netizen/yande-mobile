@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +30,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import app.yandemobile.client.R
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
@@ -119,24 +122,42 @@ fun PostCard(
         // frame as a fresh load and restarts the crossfade - which is exactly the stutter
         // a long page produces. Keyed on the two inputs that actually change.
         val imageUrl = remember(post.id, quality) { post.imageUrl(quality) }
-        val request = remember(imageUrl) {
-            ImageRequest.Builder(context)
-                // Which rendition is decided by the caller from the user's grid-quality
-                // setting; `preview_url` (150px) is too small for a ~500px cell.
-                .data(imageUrl)
-                .crossfade(true)
-                .build()
-        }
 
-        AsyncImage(
-            model = request,
-            contentDescription = "post ${post.id}",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(ratio)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        )
+        // BoxWithConstraints so the request can name its target pixels.
+        //
+        // Without a size, Coil decodes at the source's own dimensions: a `sample_url` is
+        // often 1200px+, while the cell here is roughly 350dp. The decoded bitmap is then
+        // 3-4x larger in each axis - 9-16x the memory - and the cost lands on every scroll
+        // frame. Measured on this device, even a *disk* hit took 530-700ms, which is
+        // decode time, not network time, and is what made scrolling feel heavy.
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val density = LocalDensity.current
+            val widthPx = with(density) { maxWidth.roundToPx() }
+            val heightPx = with(density) { (maxWidth / ratio).roundToPx() }
+
+            val request = remember(imageUrl, widthPx, heightPx) {
+                ImageRequest.Builder(context)
+                    // Which rendition is decided by the caller from the user's grid-quality
+                    // setting; `preview_url` (150px) is too small for a ~500px cell.
+                    .data(imageUrl)
+                    .crossfade(true)
+                    // EXACT: decode for these pixels and no more. Also lets Coil pick a
+                    // sampled decode path instead of loading the full bitmap and scaling it.
+                    .size(widthPx, heightPx)
+                    .precision(Precision.EXACT)
+                    .build()
+            }
+
+            AsyncImage(
+                model = request,
+                contentDescription = "post ${post.id}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(ratio)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+        }
 
         // Animated/video posts only have a still preview here; flag them so the tile is not
         // mistaken for a broken image.

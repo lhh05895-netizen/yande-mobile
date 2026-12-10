@@ -178,28 +178,43 @@ class PostDetailViewModel(
             }
         }
 
-        // Default destination for a plain tap. The stored id is trusted only while it still
-        // resolves: a collection deleted elsewhere leaves a dangling value, and silently
-        // filing the image into the fallback beats writing to a folder nothing owns.
+        // Default destination for a plain tap.
+        //
+        // Derived from BOTH flows together, not from the preference alone. The preference
+        // arrives from DataStore in a few milliseconds while the collection list has to come
+        // back from Room, so validating one against the other as they arrived separately was
+        // a race: on a cold start the stored id was checked against a still-empty list,
+        // failed to resolve, and the tap silently fell back to the default collection. That
+        // is exactly the reported "sometimes it does not use my default" - intermittent
+        // because it depended on which flow emitted first.
+        //
+        // `combine` waits for the first value of each, so the id is only ever validated once
+        // the list it is validated against is actually known.
         viewModelScope.launch {
-            settings.downloadCollection.collect { stored ->
-                val valid = _uiState.value.downloadCollections
-                    .firstOrNull { it.id == stored }
-                    ?.id
+            combine(
+                settings.downloadCollection,
+                downloadCollections.observeCollections(),
+            ) { stored, all ->
+                // The stored id is trusted only while it still resolves: a collection deleted
+                // elsewhere leaves a dangling value, and filing into the fallback beats
+                // writing to a folder nothing owns.
+                all.firstOrNull { it.id == stored }?.id
                     ?: DownloadCollectionEntity.DEFAULT_COLLECTION_ID
+            }.collect { valid ->
                 _uiState.update { it.copy(downloadCollectionId = valid) }
             }
         }
 
-        // Same for favourites: the default folder is validated against the live list, so a
-        // folder deleted on the favourites screen falls back to the built-in bucket rather
-        // than filing into an id nothing owns.
+        // Same for favourites, and the same race applies: the default folder must not be
+        // validated against a folder list that has not loaded yet.
         viewModelScope.launch {
-            settings.favoriteFolder.collect { stored ->
-                val valid = _uiState.value.folders
-                    .firstOrNull { it.id == stored }
-                    ?.id
+            combine(
+                settings.favoriteFolder,
+                favorites.observeFolders(),
+            ) { stored, all ->
+                all.firstOrNull { it.id == stored }?.id
                     ?: FavoriteFolderEntity.DEFAULT_FOLDER_ID
+            }.collect { valid ->
                 _uiState.update { it.copy(defaultFavoriteFolderId = valid) }
             }
         }

@@ -76,7 +76,18 @@ data class DownloadCollectionEntity(
          */
         const val DEFAULT_STORAGE_NAME = "Yande"
 
-        /** Fallback shown in the UI for the virtual default collection. */
-        const val DEFAULT_DISPLAY_NAME = "默认"
+        /**
+         * Fallback shown in the UI for the virtual default collection.
+         *
+         * Named "全部下载" rather than "默认", which said nothing about what the bucket is
+         * and actively misled: the row counts *every* download (it is the pooled view), so
+         * "默认 · 137 张" read as "137 downloads are in the default collection" when the
+         * number was the whole library. "全部下载" is what the row actually shows, and it
+         * matches the favourites side, where the same bucket is called "全部收藏".
+         *
+         * The name is only ever displayed - [DEFAULT_STORAGE_NAME] is the on-disk album and
+         * is deliberately untouched, so existing files stay where the user expects.
+         */
+        const val DEFAULT_DISPLAY_NAME = "全部下载"
     }
 }

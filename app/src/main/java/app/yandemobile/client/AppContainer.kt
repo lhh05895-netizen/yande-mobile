@@ -15,6 +15,7 @@ import app.yandemobile.client.core.data.PostRepository
 import app.yandemobile.client.core.data.SearchHistoryRepository
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.database.YandeDatabase
+import app.yandemobile.client.core.network.ConnectionWarmer
 import app.yandemobile.client.core.network.YandeApiService
 import app.yandemobile.client.core.network.YandeNetworkModule
 import app.yandemobile.client.core.util.DownloadedFileStore
@@ -45,7 +46,21 @@ class AppContainer(private val appContext: Context) {
         YandeNetworkModule.createApiService(client = okHttpClient)
     }
 
-    val postRepository: PostRepository by lazy { PostRepository(apiService) }
+    val postRepository: PostRepository by lazy {
+        PostRepository(api = apiService, warmer = connectionWarmer)
+    }
+
+    /**
+     * Opens the image host's TLS connection ahead of the first picture.
+     *
+     * Lives here rather than in a ViewModel because it must outlive every screen and be
+     * shared by all of them: the connection it creates is what the next screen's images
+     * reuse, and a per-screen instance would warm the same host repeatedly while learning
+     * nothing from the previous one.
+     */
+    val connectionWarmer: ConnectionWarmer by lazy {
+        ConnectionWarmer(client = { okHttpClient })
+    }
 
     /** Shared, in-memory list of what each gallery has loaded; read by the detail pager. */
     val gallerySession: GallerySession by lazy { GallerySession() }

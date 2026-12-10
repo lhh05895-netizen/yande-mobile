@@ -343,6 +343,19 @@ private fun DetailPager(
         userScrollEnabled = !currentPageZoomed,
         modifier = Modifier.fillMaxSize(),
         key = { index -> uiState.posts[index].id },
+        // Do not compose neighbours ahead of the swipe.
+        //
+        // The default behaviour keeps the adjacent pages composed so a swipe is instant,
+        // but every composed page starts its image load immediately. Measured on the slow
+        // VPN route this app targets, opening one post fired seven simultaneous downloads of
+        // 1-7MB images - which is why the page could take many seconds to become usable, and
+        // why several requests were cancelled mid-flight after two seconds of transfer.
+        //
+        // 0 means only the settled page is composed. A swipe still loads the next image, but
+        // it does so one at a time as the user actually asks for it, which is the correct
+        // trade on a bandwidth-limited connection: the image on screen is no slower, and the
+        // six that were downloading behind it stop competing for the same pipe.
+        beyondViewportPageCount = 0,
     ) { pageIndex ->
         val post = uiState.posts[pageIndex]
         ZoomableImage(

@@ -279,7 +279,7 @@ sealed class CollectionError(message: String) : Exception(message) {
     /** Stateless failures; `object` so callers can compare identity cheaply. */
     data object EmptyName : CollectionError("名称不能为空")
     data object NameTooLong : CollectionError("名称过长")
-    data object DefaultIsFixed : CollectionError("默认集合不能修改或删除")
+    data object DefaultIsFixed : CollectionError("「全部下载」是汇总视图，不能修改或删除")
     data object NotFound : CollectionError("集合不存在")
     data class AlreadyExists(val storageName: String) :
         CollectionError("已存在同名集合「$storageName」")

@@ -104,6 +104,27 @@ data class RankingKey(
         )
 
         /**
+         * A key for an arbitrary calendar date chosen by the user.
+         *
+         * The three popular endpoints take a date, so any past date is addressable - this is
+         * what the date picker uses to jump straight to "2024-03" without stepping back
+         * month by month. Future dates are clamped to the current period of the same kind,
+         * because the site has nothing to return for a period that has not happened yet and
+         * an empty result would read as a failure.
+         *
+         * [day] is ignored for monthly keys and [month]/[day] for weekly keys beyond
+         * anchoring the week, so a caller can always pass the full date.
+         */
+        fun at(period: RankingPeriod, year: Int, month: Int, day: Int): RankingKey {
+            val anchor = Calendar.getInstance().apply {
+                set(year, month - 1, if (period.usesDay) day else 1, 12, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val key = from(anchor, period)
+            return if (key.isFuture()) current(period) else key
+        }
+
+        /**
          * The period immediately before [key].
          *
          * Shifting by calendar units rather than a fixed number of days keeps month lengths

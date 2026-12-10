@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
+import java.util.concurrent.TimeUnit
 
 /**
  * Owns the process's single Coil [ImageLoader] and rebuilds it when the disk budget changes.
@@ -59,6 +60,34 @@ class ImageLoaderProvider(
     private var currentDiskBytes: Long = 0L
 
     /**
+     * A view of the shared client with image-appropriate timeouts.
+     *
+     * `newBuilder()` on an existing OkHttpClient keeps the connection pool, dispatcher,
+     * DNS, interceptors and event listeners - only the timeouts below differ. That sharing
+     * is the point: it is what lets an image request reuse a connection the API already
+     * warm-started, which measured as the difference between a 128ms and a 4718ms call.
+     *
+     * Cached because `newBuilder().build()` allocates a client, and the fetcher factory is
+     * consulted per request.
+     *
+     * Why the image timeouts are short when the API's are not:
+     * * a JSON list either arrives or does not; 30s of patience is reasonable there.
+     * * an image that has not started in 15s will not become "arrived" - the user has
+     *   already scrolled past it, so 15s bounds the wait and, more importantly, frees the
+     *   connection slot for the images still on screen. On the VPN route measured here a
+     *   single TLS handshake could take 3.6s, so the ceiling cannot be too tight either.
+     */
+    /** Lazily built once; see the doc comment above for why it is cached. */
+    private val imageClient: OkHttpClient by lazy {
+        okHttpClient().newBuilder()
+            .readTimeout(IMAGE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(IMAGE_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun imageHttpClient(): OkHttpClient = imageClient
+
+    /**
      * Builds a loader for [diskBytes].
      *
      * Called both for the first install and for every rebuild, so the image pipeline -
@@ -74,7 +103,7 @@ class ImageLoaderProvider(
                 // custom User-Agent apply to image hosts as well.
                 add(
                     coil3.network.okhttp.OkHttpNetworkFetcherFactory(
-                        callFactory = { okHttpClient() },
+                        callFactory = { imageHttpClient() },
                     )
                 )
             }
@@ -196,6 +225,25 @@ class ImageLoaderProvider(
 
         /** Used when the heap size cannot be read; a safe middle for an unknown device. */
         private const val FALLBACK_MEMORY_CACHE_BYTES = 96L * 1024 * 1024
+
+        /**
+         * Read timeout for image downloads.
+         *
+         * 20s, not the 15s an earlier version used. Measured on the slow route this app
+         * targets, single images took 5.9-9.5s end to end, so a 15s ceiling was cutting off
+         * transfers that would have succeeded - a failure the user sees as "it hangs and the
+         * picture never appears". Still shorter than the API's 30s: an image the user has
+         * scrolled past is wasted work, and 20s is enough to free the slot.
+         */
+        private const val IMAGE_READ_TIMEOUT_SECONDS = 20L
+
+        /**
+         * Whole-call ceiling for one image.
+         *
+         * Has to comfortably exceed one TLS handshake (reached 3.6s on the measured route)
+         * plus the read above.
+         */
+        private const val IMAGE_CALL_TIMEOUT_SECONDS = 40L
 
         /**
          * Must match [app.yandemobile.client.core.util.ImageCacheManager].
