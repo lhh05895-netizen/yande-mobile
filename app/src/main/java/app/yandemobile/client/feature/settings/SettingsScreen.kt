@@ -2,6 +2,7 @@ package app.yandemobile.client.feature.settings
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.Icons
@@ -39,10 +41,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +65,16 @@ import app.yandemobile.client.core.data.ImageCacheProfile
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.data.ThemeMode
 import app.yandemobile.client.core.model.ImageQuality
+import app.yandemobile.client.core.model.RevealGlare
+import app.yandemobile.client.core.model.RevealGlareColor
 import app.yandemobile.client.core.util.ImageCacheManager
 import app.yandemobile.client.core.util.StorageUsageManager
 import app.yandemobile.client.ui.theme.AppSettingsUiState
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
+import app.yandemobile.client.ui.theme.label
+import app.yandemobile.client.ui.theme.tint
 
 /**
  * Settings screen, driven by the ViewModel that owns the app-wide UI state.
@@ -90,6 +98,10 @@ fun SettingsRoute(
     onDownloadCollection: (Long) -> Unit,
     onFavoriteDownloadExclusive: (Boolean) -> Unit,
     onCheckArtistUpdates: (Boolean) -> Unit,
+    onProgressiveDetailLoad: (Boolean) -> Unit,
+    onGlareColor: (RevealGlareColor) -> Unit,
+    onGlareIntensity: (Float) -> Unit,
+    onGlareWidth: (Float) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -112,6 +124,10 @@ fun SettingsRoute(
         onDownloadCollection = onDownloadCollection,
         onFavoriteDownloadExclusive = onFavoriteDownloadExclusive,
         onCheckArtistUpdates = onCheckArtistUpdates,
+        onProgressiveDetailLoad = onProgressiveDetailLoad,
+        onGlareColor = onGlareColor,
+        onGlareIntensity = onGlareIntensity,
+        onGlareWidth = onGlareWidth,
         onExclusiveNoticeShown = onExclusiveNoticeShown,
         onClearCache = onClearCache,
         onImageCacheProfile = onImageCacheProfile,
@@ -138,6 +154,10 @@ fun SettingsScreen(
     onDownloadCollection: (Long) -> Unit,
     onFavoriteDownloadExclusive: (Boolean) -> Unit,
     onCheckArtistUpdates: (Boolean) -> Unit,
+    onProgressiveDetailLoad: (Boolean) -> Unit,
+    onGlareColor: (RevealGlareColor) -> Unit,
+    onGlareIntensity: (Float) -> Unit,
+    onGlareWidth: (Float) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -302,6 +322,13 @@ fun SettingsScreen(
                     enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                     onCheckedChange = onDynamicColor,
                 )
+                RowDivider()
+                ValueRow(
+                    title = "到达光效",
+                    value = settings.revealGlare.color.label(),
+                    onClick = { sheet = SettingsSheet.Glare },
+                    testTag = TAG_GLARE,
+                )
             }
 
             // Both qualities here are "how it looks while I am looking at it": nothing is
@@ -401,6 +428,24 @@ fun SettingsScreen(
                         "注意：每个作者需要一次请求，关注得多时检查会花上几秒，" +
                         "也会消耗流量。只在需要用的时候打开即可。",
                 )
+                RowDivider()
+                SwitchRow(
+                    title = "详情页先出模糊图",
+                    subtitle = if (settings.progressiveDetailLoad) {
+                        "已开启：先显示省流量画质，再换成所选画质"
+                    } else {
+                        "已关闭：直接加载所选画质"
+                    },
+                    checked = settings.progressiveDetailLoad,
+                    onCheckedChange = onProgressiveDetailLoad,
+                    // Same reasoning as the switch above it: this one spends data too, so
+                    // the detail says what it costs rather than only what it does.
+                    detail = "开启后，打开图片详情时会先把省流量的缩略图显示出来，" +
+                        "同时在后台下载你在「详情页画质」里选的画质，下好之后自动替换上去。\n\n" +
+                        "适合网路慢的时候：不用盯着一片空白等大图。\n\n" +
+                        "注意：因为一前一后要下两张图，流量会比直接加载大图多。" +
+                        "网路好的时候没必要开，关掉就是原来的直接加载。",
+                )
             }
 
             SettingsGroup(
@@ -469,6 +514,14 @@ fun SettingsScreen(
             options = ThemeMode.entries.map { it to it.label() },
             selected = settings.themeMode,
             onSelect = onThemeMode,
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.Glare -> GlareSheet(
+            glare = settings.revealGlare,
+            onColor = onGlareColor,
+            onIntensity = onGlareIntensity,
+            onWidth = onGlareWidth,
             onDismiss = { sheet = null },
         )
 
@@ -863,6 +916,7 @@ const val TAG_CACHE_PROFILE = "settings_cache_profile"
 const val TAG_CHECK_UPDATE = "settings_check_update"
 const val TAG_BACKUP_DATA = "settings_backup_data"
 const val TAG_THEME = "settings_theme"
+const val TAG_GLARE = "settings_glare"
 const val TAG_GRID_STYLE = "settings_grid_style"
 const val TAG_GRID_SPACING = "settings_grid_spacing"
 const val TAG_GRID_QUALITY = "settings_grid_quality"
@@ -1169,6 +1223,7 @@ private fun SwitchRow(
 /** Every picker the settings screen can open. */
 private enum class SettingsSheet {
     Theme,
+    Glare,
     Grid,
     Spacing,
     GridQuality,
@@ -1332,6 +1387,154 @@ private fun <T> ChoiceSheet(
                 )
             }
         }
+    }
+}
+
+/**
+ * Picks how the "picture just arrived" glare looks.
+ *
+ * Three controls: a colour family, a strength and a width. No free colour picker on purpose -
+ * see [RevealGlareColor] for why a handful of presets answers the question the user actually
+ * has, without letting them land on a colour that is invisible over a white artwork.
+ *
+ * The swatches are the important part: they show each colour natively rather than naming it,
+ * so the choice is made against the colour itself and not a word for it.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun GlareSheet(
+    glare: RevealGlare,
+    onColor: (RevealGlareColor) -> Unit,
+    onIntensity: (Float) -> Unit,
+    onWidth: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = Radius.sheetShape,
+        // Opens fully rather than at the half-height stop: the content - seven swatches and
+        // two sliders - needs more than half the screen, and at the partial stop the width
+        // slider was left with its thumb half below the bottom edge, which is a control
+        // that cannot be grabbed. The scroll stays as a fallback for short screens.
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // The sheet is taller than the space it opens into on a short screen, so it
+                // has to scroll: without this the last control (the width slider) sat
+                // clipped at the bottom edge, and a control that is half off screen is one
+                // the user cannot reliably grab.
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = Spacing.xl),
+        ) {
+            Text(
+                text = "到达光效",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            )
+
+            GlareSlider(
+                label = "强度",
+                value = glare.intensity,
+                valueLabel = "${(glare.intensity * 100).toInt()}%",
+                onValueChange = onIntensity,
+            )
+            GlareSlider(
+                label = "宽度",
+                value = glare.width,
+                valueLabel = "${(glare.width * 100).toInt()}%",
+                onValueChange = onWidth,
+            )
+
+            // The swatches last: they are the answer to "what does it look like", and the
+            // sliders above are refinement. Putting the swatches first (as this did) left
+            // the width slider half off the bottom edge of a half-height sheet - the control
+            // that was least likely to be found was the one that could not be grabbed.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                RevealGlareColor.entries.forEach { color ->
+                    GlareSwatch(
+                        color = color,
+                        selected = color == glare.color,
+                        onClick = { onColor(color) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One colour choice: the colour itself, with the selected one ringed. */
+@Composable
+private fun GlareSwatch(
+    color: RevealGlareColor,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            // The click target is the whole swatch, set on the outermost box - before the
+            // ring, the inner padding and the tinted fill. Putting `clickable` innermost (as
+            // this first was) left only the inset circle tappable, which is why tapping a
+            // swatch appeared to do nothing.
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            // The ring reads on both the pale swatches and the sheet's light background.
+            .border(
+                width = if (selected) 3.dp else 1.dp,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
+                shape = CircleShape,
+            )
+            .padding(4.dp)
+            .clip(CircleShape)
+            .background(color.tint()),
+    )
+}
+
+/** One of the two sliders, with its name and current value on one heading line. */
+@Composable
+private fun GlareSlider(
+    label: String,
+    value: Float,
+    valueLabel: String,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.lg)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // 32dp rather than the stock 48dp: two of these plus their heading rows were taller
+        // than the space the sheet opens into, which pushed the second slider's thumb half
+        // off the bottom edge - a control you cannot grab. 32dp still leaves a comfortable
+        // drag target for a full-width track.
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth().height(32.dp),
+        )
+        // A spacer so the sheet content is always one row taller than the visible area -
+        // which is what tells [verticalScroll] there is something to scroll to, and lets
+        // the last slider be brought fully on screen on a short device.
+        Spacer(modifier = Modifier.height(Spacing.sm))
     }
 }
 

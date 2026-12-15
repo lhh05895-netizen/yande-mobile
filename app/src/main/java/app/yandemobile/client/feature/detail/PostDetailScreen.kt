@@ -108,6 +108,13 @@ fun PostDetailRoute(
     modifier: Modifier = Modifier,
     /** Starting quality, taken from settings so the user's preference is honoured. */
     defaultQuality: ImageQuality = ImageQuality.SAMPLE,
+    /**
+     * Whether to show a cheap rendition first and swap in the chosen one.
+     *
+     * Comes from settings and is off by default; see
+     * [app.yandemobile.client.core.data.SettingsRepository.progressiveDetailLoad].
+     */
+    progressiveLoad: Boolean = false,
     viewModel: PostDetailViewModel = viewModel(
         factory = PostDetailViewModel.factory(
             galleryKey = galleryKey,
@@ -121,6 +128,7 @@ fun PostDetailRoute(
 
     PostDetailScreen(
         uiState = uiState,
+        progressiveLoad = progressiveLoad,
         onBack = onBack,
         onPageChanged = viewModel::onPageChanged,
         onToggleQuality = viewModel::toggleQuality,
@@ -147,6 +155,12 @@ fun PostDetailRoute(
 @Composable
 fun PostDetailScreen(
     uiState: PostDetailUiState,
+    /**
+     * Whether to show a cheap rendition first and swap in the chosen one.
+     *
+     * False (the default) keeps the plain single-request load this screen has always done.
+     */
+    progressiveLoad: Boolean = false,
     onBack: () -> Unit,
     onPageChanged: (Int) -> Unit,
     onToggleQuality: () -> Unit,
@@ -241,6 +255,7 @@ fun PostDetailScreen(
 
             else -> DetailPager(
                 uiState = uiState,
+                progressiveLoad = progressiveLoad,
                 onPageChanged = onPageChanged,
                 onTap = { chromeVisible = !chromeVisible },
             )
@@ -323,6 +338,8 @@ fun PostDetailScreen(
 @Composable
 private fun DetailPager(
     uiState: PostDetailUiState,
+    /** Whether pages opt into the cheap-first, sharp-later load. */
+    progressiveLoad: Boolean,
     onPageChanged: (Int) -> Unit,
     onTap: () -> Unit,
 ) {
@@ -363,6 +380,10 @@ private fun DetailPager(
             imageUrl = post.imageUrl(uiState.quality),
             onZoomChange = { zoomed -> currentPageZoomed = zoomed },
             onTap = onTap,
+            // Only passed when the setting is on. This single expression is what keeps the
+            // feature off by default: null means the composable does the one-request load
+            // it has always done, and nothing new runs at all.
+            quality = uiState.quality.takeIf { progressiveLoad },
         )
     }
 }

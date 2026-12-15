@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -88,6 +89,7 @@ import app.yandemobile.client.ui.components.ErrorRetry
 import app.yandemobile.client.ui.components.LoadingBox
 import app.yandemobile.client.ui.components.HeaderBarWindowInsets
 import app.yandemobile.client.ui.components.headerBarColors
+import app.yandemobile.client.ui.components.LocalVisiblePostIds
 import app.yandemobile.client.ui.components.headerOffset
 import app.yandemobile.client.ui.components.headerShownFraction
 import app.yandemobile.client.ui.components.headerTranslation
@@ -798,6 +800,55 @@ fun GalleryScreen(
         snapshotFlow { shouldLoadMore }.collect { if (it) currentOnLoadMore() }
     }
 
+    // ## Which tiles are on screen, for the progressive loader
+    //
+    // The grid is the only thing that knows this. A lazy container keeps a tile *composed*
+    // for a while after it scrolls out - that buffer is what makes scrolling smooth - so a
+    // tile asking "am I composed?" would say yes long after the user has moved on, and would
+    // go on fetching full-resolution images for pictures nobody is looking at.
+    //
+    // ### Why a `derivedStateOf` State object, provided as such
+    //
+    // Both earlier shapes failed here and left the set permanently empty - which is what "the
+    // full-quality image never arrives" looked like from the outside:
+    //
+    // * a `derivedStateOf` unwrapped with `by` and handed to `staticCompositionLocalOf` is
+    //   read once, at composition time, by the provider - and since a static local does not
+    //   drive recomposition of its readers, nothing ever read it again, so it stayed at its
+    //   initial value for ever;
+    // * `snapshotFlow { layoutInfo... }` never emitted more than once either - it captured
+    //   the layout before the first measure and did not see later changes.
+    //
+    // Handing the *State* over fixes it: the tile reads `.value` itself, so that read is a
+    // snapshot read like any other and the tile recomposes when the set changes. The state
+    // is lazy, so it is only recomputed when a tile actually asks - which is exactly the
+    // behaviour wanted: a scroll within one screenful recomputes nothing.
+    //
+    // The range carries a screenful of margin at each end: one screenful past the viewport
+    // keeps the next from being all-blurry when a small flick brings it into view, without
+    // paying to fetch the whole list. Margin in *items*, derived from what a screenful
+    // holds, so the same code works for both grid styles.
+    // ### Why `posts` is a key of the remember
+    //
+    // A `remember` block captures its inputs by value, and this lambda reads `uiState.posts`
+    // to turn visible indexes into ids. Without the key, the captured list stayed frozen at
+    // whatever it was when the block first ran - which on a cold start is *empty*, because
+    // the grid composes before the first page arrives. The set then computed to nothing for
+    // ever and no tile prefetched: "the full-quality image never arrives".
+    //
+    // Keying on the list rebuilds the derived state whenever a page lands, which is the only
+    // time the index -> id mapping can change.
+    val postsForVisibility = uiState.posts
+    val visiblePostIds = remember(gridStyle, postsForVisibility) {
+        derivedStateOf {
+            if (gridStyle == GridStyle.STAGGERED) {
+                visibleIdsOf(staggeredState.layoutInfo.visibleItemsInfo.map { it.index }, postsForVisibility)
+            } else {
+                visibleIdsOf(gridState.layoutInfo.visibleItemsInfo.map { it.index }, postsForVisibility)
+            }
+        }
+    }
+
     // Scrolling to the top loads the page above the loaded range.
     //
     // The forward direction always had this; the backward one only had the pager's arrow
@@ -865,6 +916,11 @@ fun GalleryScreen(
         }
     }
 
+    // Published to the tiles so each one can tell whether it is worth fetching its
+    // full-quality image - see [LocalVisiblePostIds]. Provided here, around the whole grid,
+    // rather than passed down as a parameter: the tiles are several composables deep and
+    // this is view state, not something any of them owns.
+    CompositionLocalProvider(LocalVisiblePostIds provides visiblePostIds) {
     PullToRefreshBox(
         isRefreshing = uiState.isRefreshing,
         onRefresh = onRefresh,
@@ -988,6 +1044,29 @@ fun GalleryScreen(
             }
         }
     }
+    }
+}
+
+/**
+ * Ids of the posts a tile grid is showing, plus a screenful of margin at each end.
+ *
+ * Takes the visible *indexes* rather than the grid state: the two lazy layouts' item info
+ * types are unrelated, so the caller projects to indexes before calling in.
+ *
+ * The margin is the size of the visible range itself - the same "about a screenful" figure the
+ * grid uses for pagination - which keeps the next screenful from being all-blurry when a
+ * small flick brings it into view, without paying to fetch the whole list.
+ */
+private fun visibleIdsOf(visibleIndexes: List<Int>, posts: List<Post>): Set<Long> {
+    if (visibleIndexes.isEmpty()) return emptySet()
+    val margin = visibleIndexes.size
+    val lo = (visibleIndexes.min() - margin).coerceAtLeast(0)
+    val hi = visibleIndexes.max() + margin
+    val ids = HashSet<Long>(margin * 4)
+    for (i in lo..hi) {
+        posts.getOrNull(i)?.let { ids += it.id }
+    }
+    return ids
 }
 
 /**

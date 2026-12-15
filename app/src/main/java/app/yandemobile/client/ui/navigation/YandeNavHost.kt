@@ -50,6 +50,8 @@ import app.yandemobile.client.feature.search.SearchRoute
 import app.yandemobile.client.feature.update.UpdateDialog
 import app.yandemobile.client.feature.update.UpdateViewModel
 import app.yandemobile.client.ui.components.AppBottomBar
+import app.yandemobile.client.ui.components.LocalProgressiveImages
+import app.yandemobile.client.ui.components.LocalRevealGlare
 import app.yandemobile.client.ui.components.PagerBar
 import app.yandemobile.client.ui.components.TopDestination
 import app.yandemobile.client.ui.theme.AppSettingsUiState
@@ -169,6 +171,12 @@ fun YandeNavHost(
         CompositionLocalProvider(
             LocalChromeChannel provides chromeChannel,
             LocalPagerJumpBus provides pagerJumpBus,
+            // Grid tiles and the detail pager read this to decide whether to show a cheap
+            // rendition first. Provided here rather than threaded through every grid screen
+            // so there is one wiring point, and it keeps each screen's signature unchanged.
+            LocalProgressiveImages provides settings.progressiveDetailLoad,
+            // The reveal glare's look, likewise read by the tiles and the detail page.
+            LocalRevealGlare provides settings.revealGlare,
         ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -304,6 +312,9 @@ fun YandeNavHost(
                             galleryKey = destination.galleryKey,
                             startIndex = destination.startIndex,
                             defaultQuality = settings.imageQuality,
+                            // Opt-in setting from settings; off by default, see
+                            // SettingsRepository.progressiveDetailLoad.
+                            progressiveLoad = settings.progressiveDetailLoad,
                             onBack = { navController.popBackStack() },
                             onTagClick = { query ->
                                 navController.navigate(
@@ -386,6 +397,10 @@ fun YandeNavHost(
                             onDownloadCollection = themeViewModel::setDownloadCollection,
         onFavoriteDownloadExclusive = themeViewModel::setFavoriteDownloadExclusive,
         onCheckArtistUpdates = themeViewModel::setCheckArtistUpdates,
+        onProgressiveDetailLoad = themeViewModel::setProgressiveDetailLoad,
+        onGlareColor = themeViewModel::setGlareColor,
+        onGlareIntensity = themeViewModel::setGlareIntensity,
+        onGlareWidth = themeViewModel::setGlareWidth,
         onExclusiveNoticeShown = themeViewModel::consumeExclusiveNotice,
         onClearCache = themeViewModel::clearCache,
         onImageCacheProfile = themeViewModel::setImageCacheProfile,

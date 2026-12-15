@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -13,6 +14,8 @@ import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Rating
+import app.yandemobile.client.core.model.RevealGlare
+import app.yandemobile.client.core.model.RevealGlareColor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -270,8 +273,54 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     val checkArtistUpdates: Flow<Boolean> = dataStore.data
         .map { it[KEY_CHECK_ARTIST_UPDATES] ?: false }
 
+    /**
+     * Whether the detail page shows a cheap rendition first and swaps in the chosen one.
+     *
+     * Off by default, and that matters: the enabled path downloads the chosen rendition in
+     * the background *while* a cheaper one is already on screen, which is extra bytes on a
+     * metered connection. On a fast network the user sees the sharp image anyway and the
+     * fallback would just be a blur that flashes past. So it is a switch rather than the
+     * default behaviour, and the enabled path only ever adds work, never removes it.
+     *
+     * See [app.yandemobile.client.core.util.ImagePreloader].
+     */
+    val progressiveDetailLoad: Flow<Boolean> = dataStore.data
+        .map { it[KEY_PROGRESSIVE_DETAIL_LOAD] ?: false }
+
     suspend fun setCheckArtistUpdates(enabled: Boolean) {
         dataStore.edit { it[KEY_CHECK_ARTIST_UPDATES] = enabled }
+    }
+
+    suspend fun setProgressiveDetailLoad(enabled: Boolean) {
+        dataStore.edit { it[KEY_PROGRESSIVE_DETAIL_LOAD] = enabled }
+    }
+
+    /**
+     * How the "picture just arrived" glare looks.
+     *
+     * Three keys read as one value: the enum name, and two 0..1 floats. They are stored
+     * separately because each is edited from its own control in the settings sheet, but
+     * nothing reads them one at a time - see [RevealGlare].
+     */
+    val revealGlare: Flow<RevealGlare> = dataStore.data
+        .map { prefs ->
+            RevealGlare.fromStorage(
+                colorRaw = prefs[KEY_GLARE_COLOR],
+                intensityRaw = prefs[KEY_GLARE_INTENSITY],
+                widthRaw = prefs[KEY_GLARE_WIDTH],
+            )
+        }
+
+    suspend fun setGlareColor(color: RevealGlareColor) {
+        dataStore.edit { it[KEY_GLARE_COLOR] = color.name }
+    }
+
+    suspend fun setGlareIntensity(intensity: Float) {
+        dataStore.edit { it[KEY_GLARE_INTENSITY] = intensity.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setGlareWidth(width: Float) {
+        dataStore.edit { it[KEY_GLARE_WIDTH] = width.coerceIn(0f, 1f) }
     }
 
     suspend fun setImageCacheProfile(profile: ImageCacheProfile) {
@@ -301,6 +350,11 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_FAVORITE_DOWNLOAD_EXCLUSIVE =
             booleanPreferencesKey("favorite_download_exclusive")
         private val KEY_CHECK_ARTIST_UPDATES = booleanPreferencesKey("check_artist_updates")
+        private val KEY_PROGRESSIVE_DETAIL_LOAD =
+            booleanPreferencesKey("progressive_detail_load")
+        private val KEY_GLARE_COLOR = stringPreferencesKey("reveal_glare_color")
+        private val KEY_GLARE_INTENSITY = floatPreferencesKey("reveal_glare_intensity")
+        private val KEY_GLARE_WIDTH = floatPreferencesKey("reveal_glare_width")
         private val KEY_GRID_STYLE = stringPreferencesKey("grid_style")
         private val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
         private val KEY_IMAGE_CACHE_PROFILE = stringPreferencesKey("image_cache_profile")

@@ -1,6 +1,9 @@
 package app.yandemobile.client.feature.detail.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -17,12 +20,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -32,15 +40,55 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
+import app.yandemobile.client.core.util.ImagePreloader
+import app.yandemobile.client.core.util.fallbackQuality
+import app.yandemobile.client.ui.components.LocalRevealGlare
+import app.yandemobile.client.ui.theme.tint
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
+import kotlinx.coroutines.launch
+import kotlin.math.hypot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val MIN_SCALE = 1f
 private const val MAX_SCALE = 5f
+
+/**
+ * The "sharper photo has landed" glare - the same gesture the grid tiles use.
+ *
+ * A wide diagonal band of cool near-white slides across the screen once. See the grid tile's
+ * copy of these constants for why the band is shaped the way it is.
+ */
+private const val SHARPEN_SWEEP_BAND_FRACTION = 0.55f
+
+/** How long the glare takes on the detail page - a touch slower than the grid's. */
+private const val SHARPEN_SWEEP_MILLIS = 1060
+
+/** Opacity of the glare's tinted flanks. Higher than the core - see the grid tile. */
+private const val TINT_ALPHA = 0.55f
+
+/** Opacity of the band's white core. Milder than the tile's - this fills the screen. */
+private const val CORE_ALPHA = 0.32f
+
+/**
+ * How much the picture grows during the reveal, then eases back to 1.0.
+ *
+ * Milder than the grid tile's: this fills the screen, so the same lift that reads as a small
+ * swell on a tile would read as a lurch here.
+ */
+private const val REVEAL_PEAK_SCALE = 1.03f
+
+/** How long the zoom-in takes. */
+private const val REVEAL_ZOOM_IN_MILLIS = 180
+
+/** How long the zoom-back takes. */
+private const val REVEAL_ZOOM_OUT_MILLIS = 360
 private const val DOUBLE_TAP_SCALE = 2.5f
 
 /** Float comparisons on user-driven gestures need slack. */
@@ -74,8 +122,102 @@ fun ZoomableImage(
     modifier: Modifier = Modifier,
     /** Single tap, used by the caller to toggle the meta panel. */
     onTap: () -> Unit = {},
+    /**
+     * Which quality [imageUrl] was built from, or null when the caller has no fallback
+     * rendition to offer.
+     *
+     * Null keeps the exact behaviour this composable always had: one request, one quality,
+     * a spinner until it lands. Supplying it opts into the two-step reveal - the cheapest
+     * rendition is shown at once so the page is never blank, the full [imageUrl] is
+     * prefetched in the background, and the sharp image replaces the soft one once it is
+     * on disk.
+     */
+    quality: ImageQuality? = null,
 ) {
     val context = LocalContext.current
+    val preloader = remember(context) { ImagePreloader(context) }
+
+    // ## The two-step reveal
+    //
+    // When a target quality is supplied, the page must never sit on a blank spinner while a
+    // 1-7MB image arrives. Two things happen, in this order:
+    //
+    // 1. the cheapest rendition of the same work is requested immediately, so a recognisable
+    //    picture is on screen in a second or two;
+    // 2. the chosen rendition is fetched in the background, and once it is on disk the
+    //    visible request for it is a cache hit - the sharp image replaces the soft one with
+    //    no spinner in between.
+    //
+    // The prefetch is fire-and-forget relative to the UI: a failure leaves the soft picture
+    // up, because a deck of fallbacks is still better than a black screen.
+    //
+    // When no quality is supplied - the default - none of this runs and the composable
+    // behaves exactly as it always has: one request, one quality, a spinner until it lands.
+    val fallbackQuality = remember(post.id, quality, imageUrl) {
+        quality?.fallbackQuality(post)
+    }
+    val fallbackUrl = remember(post.id, fallbackQuality) {
+        fallbackQuality?.let(post::imageUrl).orEmpty()
+    }
+    // The request actually on screen. The fallback is shown only while the target is not
+    // ready yet, so the sharp image appears the moment it is available rather than one
+    // frame after the transition - and never the other way round.
+    var showTarget by remember(post.id, imageUrl) { mutableStateOf(fallbackUrl.isBlank()) }
+    val displayUrl = if (showTarget || fallbackUrl.isBlank()) imageUrl else fallbackUrl
+
+    // Announcing that the picture is on screen, exactly as the grid tiles do.
+    //
+    // It plays when the image lands - whether that came straight from the network or
+    // replaced a cheap rendition - so it works with the progressive-load switch off too.
+    // `revealed` latches on the first completion so a page swiped away from and back to does
+    // not replay it.
+    //
+    // Configuration (colour family, strength, width) comes from the shell via
+    // [LocalRevealGlare]; the shape is fixed.
+    val glare = LocalRevealGlare.current
+    val sharpenSweep = remember { Animatable(0f) }
+    // The zoom half of the reveal.
+    val revealScale = remember { Animatable(1f) }
+    var revealed by remember(post.id, displayUrl) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val playReveal = {
+        if (!revealed) {
+            revealed = true
+            scope.launch {
+                launch {
+                    sharpenSweep.snapTo(0f)
+                    sharpenSweep.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = SHARPEN_SWEEP_MILLIS,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                    // Back to idle so a page nobody is upgrading composes nothing extra.
+                    sharpenSweep.snapTo(0f)
+                }
+                launch {
+                    revealScale.snapTo(1f)
+                    revealScale.animateTo(
+                        targetValue = REVEAL_PEAK_SCALE,
+                        animationSpec = tween(
+                            durationMillis = REVEAL_ZOOM_IN_MILLIS,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                    revealScale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = REVEAL_ZOOM_OUT_MILLIS,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+    val sweepProgress by sharpenSweep.asState()
+    val revealZoom by revealScale.asState()
 
     var scale by remember(imageUrl) { mutableFloatStateOf(MIN_SCALE) }
     var offsetX by remember(imageUrl) { mutableFloatStateOf(0f) }
@@ -96,6 +238,12 @@ fun ZoomableImage(
     }
 
     // Reset when this slot is reused for a different image.
+    //
+    // Keyed on the target URL, not the one on screen. The two-step reveal swaps the soft
+    // rendition for the sharp one under the user's fingers, and resetting on that swap would
+    // throw away whatever zoom and pan they had already set up - the picture would jump back
+    // to 1x the instant it sharpened. A quality toggle does change the target, so that still
+    // resets, which is the behaviour the screen has always had.
     LaunchedEffect(imageUrl) { reset() }
 
     Box(
@@ -119,12 +267,46 @@ fun ZoomableImage(
             val widthPx = with(density) { maxWidth.roundToPx() }
             val heightPx = with(density) { maxHeight.roundToPx() }
 
+            // Runs only when there is a fallback to show and the target has not landed yet.
+            // It keys on the target URL rather than the visible one, so swapping the soft
+            // picture for the sharp one cannot restart it - and keying on the post id means
+            // a swipe starts a fresh prefetch for the next work.
+            //
+            // The size passed here is the very number the visible request uses below. That
+            // matters: Coil's disk cache is keyed by URL alone, but its *memory* cache key is
+            // derived from url + size, so a prefetch under a different size would leave the
+            // visible request to decode the same bytes all over again.
+            LaunchedEffect(post.id, imageUrl, fallbackUrl, widthPx, heightPx) {
+                if (fallbackUrl.isBlank() || showTarget) return@LaunchedEffect
+                if (widthPx <= 0 || heightPx <= 0) return@LaunchedEffect
+                // Already resident: skip the soft step entirely so a page the user has just
+                // come back to does not flash the cheap rendition before the good one.
+                if (preloader.isCached(imageUrl)) {
+                    showTarget = true
+                    return@LaunchedEffect
+                }
+                // Decode for exactly the bounds the visible request below asks for - see the
+                // note above about why the two have to agree.
+                val fetched = withContext(Dispatchers.IO) {
+                    preloader.preload(
+                        post = post,
+                        quality = quality ?: ImageQuality.SAMPLE,
+                        widthPx = widthPx,
+                        heightPx = heightPx,
+                    )
+                }
+                // A failed prefetch leaves the soft picture in place. The visible request
+                // below still runs against the target URL when the user scrolls back, and
+                // its own error state is the one that matters.
+                if (fetched) showTarget = true
+            }
+
             // Remembered on the url *and* the target size: a rebuilt request object is a new
             // cache key, so Coil re-decoded the image continuously while a finger was down.
             // That was the largest source of jank in the pager.
-            val request = remember(imageUrl, widthPx, heightPx) {
+            val request = remember(displayUrl, widthPx, heightPx) {
                 ImageRequest.Builder(context)
-                    .data(imageUrl)
+                    .data(displayUrl)
                     .crossfade(true)
                     // FIT, not EXACT: the image is letterboxed into the screen, so the
                     // decoded bitmap stays within these bounds at its own aspect ratio
@@ -138,11 +320,19 @@ fun ZoomableImage(
             model = request,
             contentDescription = "post ${post.id}",
             contentScale = ContentScale.Fit,
+            // Fires when the picture is on screen - the moment the glare announces. See
+            // [playReveal]. Only the **chosen** rendition counts: with progressive loading
+            // on, the cheap preview lands here first too, and a glare for that would put a
+            // second one in the middle of the swap.
+            onSuccess = { if (displayUrl == imageUrl) playReveal() },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = animatedScale
-                    scaleY = animatedScale
+                    // Multiplied by the reveal rather than replaced by it: the user's pinch
+                    // zoom and pan own these two fields, and the reveal must not fight them.
+                    // At rest `revealZoom` is 1.0, so nothing is left behind.
+                    scaleX = animatedScale * revealZoom
+                    scaleY = animatedScale * revealZoom
                     translationX = offsetX
                     translationY = offsetY
                 }
@@ -232,6 +422,54 @@ fun ZoomableImage(
             },
             success = { SubcomposeAsyncImageContent() },
         )
+
+        // The reveal glare, drawn over the picture and only while it is running - a page
+        // nobody has just opened composes nothing extra at all. Same shape as the grid
+        // tile's; the colour family, strength and width come from the user's settings.
+        if (sweepProgress > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        drawContent()
+                        val w = size.width
+                        val h = size.height
+                        val diagonal = hypot(w, h)
+                        val ux = w / diagonal
+                        val uy = h / diagonal
+                        // The user's width, as on the tile: 0.5 is the tuned default.
+                        val bandWidth = diagonal *
+                            (SHARPEN_SWEEP_BAND_FRACTION * (0.5f + glare.width))
+                        val travel = diagonal + bandWidth * 2f
+                        val head = travel * sweepProgress
+                        val startDist = head - bandWidth
+                        val endDist = head
+                        // The user's strength scales every stop, so one control works
+                        // whatever colour is chosen.
+                        val gain = 0.4f + glare.intensity * 1.2f
+                        val tintAlpha = (TINT_ALPHA * gain).coerceIn(0f, 1f)
+                        val coreAlpha = (CORE_ALPHA * gain).coerceIn(0f, 1f)
+                        val tint = glare.color.tint()
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    // The chosen colour, stronger than the core - see the
+                                    // grid tile's copy of these two constants.
+                                    tint.copy(alpha = tintAlpha),
+                                    Color.White.copy(alpha = coreAlpha),
+                                    tint.copy(alpha = tintAlpha),
+                                    Color.Transparent,
+                                ),
+                                start = Offset(ux * startDist, uy * startDist),
+                                end = Offset(ux * endDist, uy * endDist),
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(w, h),
+                        )
+                    },
+            )
+        }
         }
     }
 }

@@ -16,6 +16,8 @@ import app.yandemobile.client.core.data.GridStyle
 import app.yandemobile.client.core.data.ImageCacheProfile
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.data.ThemeMode
+import app.yandemobile.client.core.model.RevealGlare
+import app.yandemobile.client.core.model.RevealGlareColor
 import app.yandemobile.client.core.database.DatabaseBackup
 import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.model.ImageQuality
@@ -99,6 +101,22 @@ data class AppSettingsUiState(
      * cost the user has to opt into. See [SettingsRepository.checkArtistUpdates].
      */
     val checkArtistUpdates: Boolean = false,
+    /**
+     * Whether the detail page shows a cheap rendition first and swaps in the chosen one.
+     *
+     * Off on a fresh install: the enabled path fetches the chosen rendition in the
+     * background while a cheaper one is on screen, so it spends more data than the plain
+     * load. Opt-in keeps that cost something the user asked for.
+     */
+    val progressiveDetailLoad: Boolean = false,
+    /**
+     * How the "picture just arrived" glare looks. See [RevealGlare].
+     *
+     * Provided over composition so the tiles and the detail page can read it without every
+     * screen threading it down - see
+     * [app.yandemobile.client.ui.components.LocalRevealGlare].
+     */
+    val revealGlare: RevealGlare = RevealGlare(),
 ) {
     val downloadCollectionName: String
         get() = downloadCollections.firstOrNull { it.id == downloadCollectionId }?.name
@@ -188,6 +206,10 @@ class ThemeViewModel(
             state.copy(exclusiveCleanupNotice = notice)
         }.combine(settings.checkArtistUpdates) { state, enabled ->
             state.copy(checkArtistUpdates = enabled)
+        }.combine(settings.progressiveDetailLoad) { state, enabled ->
+            state.copy(progressiveDetailLoad = enabled)
+        }.combine(settings.revealGlare) { state, glare ->
+            state.copy(revealGlare = glare)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -257,6 +279,26 @@ class ThemeViewModel(
     /** Turns the artist update check on or off. */
     fun setCheckArtistUpdates(enabled: Boolean) {
         viewModelScope.launch { settings.setCheckArtistUpdates(enabled) }
+    }
+
+    /** Turns the detail page's cheap-first, sharp-later load on or off. */
+    fun setProgressiveDetailLoad(enabled: Boolean) {
+        viewModelScope.launch { settings.setProgressiveDetailLoad(enabled) }
+    }
+
+    /** Picks the glare's colour family. */
+    fun setGlareColor(color: RevealGlareColor) {
+        viewModelScope.launch { settings.setGlareColor(color) }
+    }
+
+    /** Sets how strong the glare is, 0..1. */
+    fun setGlareIntensity(intensity: Float) {
+        viewModelScope.launch { settings.setGlareIntensity(intensity) }
+    }
+
+    /** Sets how wide the glare's band is, 0..1. */
+    fun setGlareWidth(width: Float) {
+        viewModelScope.launch { settings.setGlareWidth(width) }
     }
 
     /** Clears the one-shot cleanup notice once it has been shown. */
