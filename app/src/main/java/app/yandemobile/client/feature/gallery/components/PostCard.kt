@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -52,6 +52,9 @@ private const val FIXED_CELL_RATIO = 0.75f
  */
 private const val MIN_RATIO = 0.35f
 private const val MAX_RATIO = 2.5f
+
+/** Matches the grid's default `gridSpacing`, used when a caller does not pass one. */
+private const val DEFAULT_GRID_SPACING = 8
 
 /**
  * One tile of the gallery.
@@ -87,8 +90,19 @@ fun PostCard(
     onFavoriteLongPress: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onDownloadLongPress: (() -> Unit)? = null,
+    /**
+     * Gutter of the grid this tile sits in, in dp.
+     *
+     * Only used to work out the tile's pixel width for the image request. Passed in rather
+     * than measured with BoxWithConstraints: inside a lazy staggered grid, measuring forces
+     * a second layout pass per tile whose height depends on its content, and the size churn
+     * that follows scrambled the grid's scroll position.
+     */
+    gridSpacing: Int = DEFAULT_GRID_SPACING,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
 
     val ratio = if (fixedAspectRatio) {
         FIXED_CELL_RATIO
@@ -123,41 +137,54 @@ fun PostCard(
         // a long page produces. Keyed on the two inputs that actually change.
         val imageUrl = remember(post.id, quality) { post.imageUrl(quality) }
 
-        // BoxWithConstraints so the request can name its target pixels.
+        // The request names its target pixels, but the SIZE is not measured here.
         //
-        // Without a size, Coil decodes at the source's own dimensions: a `sample_url` is
-        // often 1200px+, while the cell here is roughly 350dp. The decoded bitmap is then
-        // 3-4x larger in each axis - 9-16x the memory - and the cost lands on every scroll
-        // frame. Measured on this device, even a *disk* hit took 530-700ms, which is
-        // decode time, not network time, and is what made scrolling feel heavy.
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val density = LocalDensity.current
-            val widthPx = with(density) { maxWidth.roundToPx() }
-            val heightPx = with(density) { (maxWidth / ratio).roundToPx() }
-
-            val request = remember(imageUrl, widthPx, heightPx) {
-                ImageRequest.Builder(context)
-                    // Which rendition is decided by the caller from the user's grid-quality
-                    // setting; `preview_url` (150px) is too small for a ~500px cell.
-                    .data(imageUrl)
-                    .crossfade(true)
-                    // EXACT: decode for these pixels and no more. Also lets Coil pick a
-                    // sampled decode path instead of loading the full bitmap and scaling it.
-                    .size(widthPx, heightPx)
-                    .precision(Precision.EXACT)
-                    .build()
-            }
-
-            AsyncImage(
-                model = request,
-                contentDescription = "post ${post.id}",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(ratio)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            )
+        // An earlier version wrapped this in a `BoxWithConstraints` to learn the cell's
+        // width. That was wrong for a lazy staggered grid: BoxWithConstraints reports its
+        // own constraints, and inside a staggered grid the height of a cell depends on the
+        // height of what it contains - so reading the width forced a second measure pass
+        // per tile, and on a long list the resulting size churn scrambled the grid's scroll
+        // position (a downward swipe could land the user back at the top).
+        //
+        // Instead the size is derived from the density-scaled density-independent cell
+        // width, which is what the layout already uses to place tiles. No measurement, no
+        // extra pass, and the decode target is still the same number of pixels.
+        val screenWidthDp = configuration.screenWidthDp
+        val widthPx = remember(density, screenWidthDp, gridSpacing) {
+            // Two columns, `gridSpacing` between them and the same on each side - see the
+            // grid's contentPadding and horizontalArrangement.
+            //
+            // Only a decode target, so an inexact figure is harmless: the image is clipped
+            // to the cell either way and Coil rounds the result down to a power of two
+            // anyway. Being wrong here would cost a little memory, never correctness - which
+            // is the whole reason this is preferred over measuring the cell.
+            val cellDp = ((screenWidthDp - gridSpacing * 3) / 2).coerceAtLeast(1)
+            with(density) { cellDp.dp.roundToPx() }
         }
+        val heightPx = remember(widthPx, ratio) { (widthPx / ratio).toInt() }
+
+        val request = remember(imageUrl, widthPx, heightPx) {
+            ImageRequest.Builder(context)
+                // Which rendition is decided by the caller from the user's grid-quality
+                // setting; `preview_url` (150px) is too small for a ~500px cell.
+                .data(imageUrl)
+                .crossfade(true)
+                // EXACT: decode for these pixels and no more. Also lets Coil pick a
+                // sampled decode path instead of loading the full bitmap and scaling it.
+                .size(widthPx, heightPx)
+                .precision(Precision.EXACT)
+                .build()
+        }
+
+        AsyncImage(
+            model = request,
+            contentDescription = "post ${post.id}",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(ratio)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        )
 
         // Animated/video posts only have a still preview here; flag them so the tile is not
         // mistaken for a broken image.

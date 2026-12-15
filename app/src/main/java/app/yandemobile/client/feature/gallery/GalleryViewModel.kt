@@ -727,6 +727,33 @@ class GalleryViewModel(
         }
     }
 
+    /**
+     * Loads the page immediately above the loaded range, for a scroll to the top.
+     *
+     * The grid already fetches forward as the user nears the end ([loadMore]), but nothing
+     * fetched backward on a scroll - so after a jump to page 500 the list held 499 and 500,
+     * scrolling up showed 499, and page 498 was unreachable except by tapping the pager's
+     * back button. The pager is a fallback, not the expected interaction.
+     *
+     * Delegates to [goToPage], which already prepends correctly: the dedupe, the pageStarts
+     * shift and the "is this page already loaded" check all live there. Returns false when
+     * there is nothing above page 1, or while another load owns the job.
+     *
+     * Asynchronous like every other load - the caller sees the result as the list growing,
+     * not as a return value.
+     */
+    fun loadPreviousPage(): Boolean {
+        val state = _uiState.value
+        if (state.isPageLoading || state.isLoadingMore) return false
+        if (state.isInitialLoading || state.isRefreshing) return false
+
+        val lowestLoaded = state.pageStarts.keys.minOrNull() ?: return false
+        // Nothing above page 1, and the archive starts there.
+        if (lowestLoaded <= 1) return false
+
+        return goToPage(lowestLoaded - 1)
+    }
+
     private fun loadFirstPage(isRefresh: Boolean = false) {
         loadJob?.cancel()
         nextPage = 1

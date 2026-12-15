@@ -93,20 +93,48 @@ class ArtistRepository(
 ) {
 
     /**
-     * Every saved artist, newest first, each with its style tags attached.
+     * Every saved artist, each with its style tags attached.
      *
      * Joined in memory from two flows rather than by a Room relation: the tag table is tiny
      * and grouping it once per emission is cheaper than a `@Transaction` query that would
      * re-run the join for every row.
+     *
+     * **Order: artists with new works first, then newest-followed first.**
+     *
+     * The badge alone was not enough. With a long follow list the marked artists sat
+     * wherever `savedAt` happened to put them, so finding one meant scrolling the whole grid
+     * looking for a red dot - and a badge you have to hunt for is a badge that gets missed.
+     * Sorting them to the top is what makes the notification actually work.
+     *
+     * The secondary key stays [FavoriteArtist.savedAt] descending, so within the two groups
+     * the order is unchanged and stable - an update never reshuffles artists relative to each
+     * other, it only lifts the whole group.
      */
     val artists: Flow<List<FavoriteArtist>> =
         combine(dao.observeAll(), dao.observeAllStyleTags()) { rows, tags ->
             val byArtist = tags.groupBy({ it.artistId }, { it.name })
             rows.map { it.toFavoriteArtist(byArtist[it.id].orEmpty()) }
+                .sortedWith(ARTIST_ORDER)
         }
 
     /** Just the count, for the favourites screen's tab label. */
     val count: Flow<Int> = dao.observeCount()
+
+    private companion object {
+        /**
+         * The artist grid's order: updated first, then newest-followed first.
+         *
+         * `compareByDescending` on a Boolean puts `true` before `false`, which is what lifts
+         * the artists with new works to the top.
+         *
+         * The tie-breaker is `savedAt` descending, matching the query's own order - so within
+         * either group the list is exactly what it was before, and an update arriving never
+         * reorders two artists against each other, it only moves one group above the other.
+         */
+        val ARTIST_ORDER: Comparator<FavoriteArtist> =
+            compareByDescending<FavoriteArtist> { it.hasUpdate }
+                .thenByDescending { it.savedAt }
+    }
 
     fun observeArtist(artistId: Long): Flow<FavoriteArtist?> =
         combine(dao.observeById(artistId), dao.observeStyleTags(artistId)) { row, tags ->

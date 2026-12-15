@@ -103,12 +103,30 @@ import app.yandemobile.client.ui.navigation.LocalPagerJumpBus
 import app.yandemobile.client.ui.navigation.PublishChrome
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import app.yandemobile.client.ui.theme.Radius
 import app.yandemobile.client.ui.theme.Sizes
 import app.yandemobile.client.ui.theme.Spacing
 
 /** How many items before the end triggers the next page fetch. */
 private const val LOAD_MORE_THRESHOLD = 8
+
+/**
+ * How close to the top triggers fetching the page above.
+ *
+ * Larger than the forward threshold because a prepend moves content: fetching too eagerly
+ * would nudge the list while the user is reading near the top, whereas letting them reach
+ * the first couple of rows makes the gesture deliberate.
+ */
+private const val LOAD_PREVIOUS_THRESHOLD = 4
+
+/**
+ * How long a scroll-to-top load waits for the list to grow before giving up.
+ *
+ * Long enough for a page request on a slow link (measured 6-9s end to end), short enough that
+ * a failed request does not silence the feature for the rest of the session.
+ */
+private const val PREVIOUS_LOAD_TIMEOUT_MILLIS = 15_000L
 
 /**
  * Gallery screen bound to a [GalleryViewModel].
@@ -415,7 +433,8 @@ fun GalleryRoute(
                     rescueSpaceDp = rescueSpaceDp,
                     onRefresh = viewModel::refresh,
                     onRetry = viewModel::retry,
-                    onLoadMore = viewModel::loadMore,
+        onLoadMore = viewModel::loadMore,
+        onLoadPrevious = viewModel::loadPreviousPage,
             // The live session key is resolved here rather than by the caller: this is the
             // only place that knows which filters are applied right now. A key captured
             // when the route was pushed would name the list from before the user's last
@@ -595,6 +614,8 @@ private fun GalleryTile(
     onFavoriteLongPress: () -> Unit,
     onDownloadLongPress: () -> Unit,
     fixedAspectRatio: Boolean = false,
+    /** Grid gutter in dp; only used to size the image request. */
+    gridSpacing: Int = 8,
 ) {
     PostCard(
         post = post,
@@ -607,6 +628,7 @@ private fun GalleryTile(
         onDownload = { onDownload(post) },
         onDownloadLongPress = onDownloadLongPress,
         onClick = { onPostClick(post) },
+        gridSpacing = gridSpacing,
     )
 }
 
@@ -688,6 +710,13 @@ fun GalleryScreen(
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
+    /**
+     * Fetches the page above the loaded range, for a scroll to the top.
+     *
+     * Returns false when there is nothing above page 1 or another load owns the job, so the
+     * caller knows not to wait for the list to grow.
+     */
+    onLoadPrevious: () -> Boolean = { false },
     onPostClick: (List<Post>, Int) -> Unit,
     /** Quick actions from a tile; no-ops keep the grid usable on screens that omit them. */
     onToggleFavorite: (Post) -> Unit = {},
@@ -769,6 +798,73 @@ fun GalleryScreen(
         snapshotFlow { shouldLoadMore }.collect { if (it) currentOnLoadMore() }
     }
 
+    // Scrolling to the top loads the page above the loaded range.
+    //
+    // The forward direction always had this; the backward one only had the pager's arrow
+    // button. After a jump to page 500 the list held 499 and 500, so scrolling up stopped
+    // dead at the top of 499 with 498 unreachable - which is the reported "it only loads one
+    // page, I can reach 499 but never 498".
+    //
+    // Prepending shifts every item down by the number of entries added, so the scroll
+    // position has to be moved by the same amount or the content the user was reading flies
+    // off the bottom of the screen. Both are done in one place, right here, from the same
+    // count.
+    val currentOnLoadPrevious by rememberUpdatedState(onLoadPrevious)
+    LaunchedEffect(gridStyle) {
+        snapshotFlow {
+            val firstVisible: Int
+            val count: Int
+            if (gridStyle == GridStyle.STAGGERED) {
+                firstVisible = staggeredState.firstVisibleItemIndex
+                count = staggeredState.layoutInfo.totalItemsCount
+            } else {
+                firstVisible = gridState.firstVisibleItemIndex
+                count = gridState.layoutInfo.totalItemsCount
+            }
+            // Near the top, but not at item 0 itself: that is the resting state of a fresh
+            // list, where there is nothing above to fetch and a request every time the user
+            // bumps the edge would just be ignored by the guard.
+            Triple(
+                firstVisible,
+                count,
+                count > 0 && firstVisible <= LOAD_PREVIOUS_THRESHOLD && firstVisible > 0,
+            )
+        }.collect { (firstVisible, countBefore, nearTop) ->
+            if (!nearTop) return@collect
+
+            if (!currentOnLoadPrevious()) return@collect
+
+            // The request is asynchronous; wait for the list to actually grow before
+            // measuring how far the content moved.
+            //
+            // Bounded: a load that fails (network down) or that the view model declines
+            // would otherwise leave this suspended forever, and the collector is the only
+            // thing watching for the next top-of-list gesture - so the feature would die
+            // silently on one bad request.
+            val newCount = withTimeoutOrNull(PREVIOUS_LOAD_TIMEOUT_MILLIS) {
+                snapshotFlow {
+                    if (gridStyle == GridStyle.STAGGERED) {
+                        staggeredState.layoutInfo.totalItemsCount
+                    } else {
+                        gridState.layoutInfo.totalItemsCount
+                    }
+                }.first { it > countBefore }
+            } ?: return@collect
+
+            // Keep the user looking at what they were looking at: the prepended entries sit
+            // above the viewport, so move the viewport down by exactly that many.
+            val added = newCount - countBefore
+            if (added > 0) {
+                val target = (firstVisible + added).coerceAtLeast(0)
+                if (gridStyle == GridStyle.STAGGERED) {
+                    staggeredState.scrollToItem(target)
+                } else {
+                    gridState.scrollToItem(target)
+                }
+            }
+        }
+    }
+
     PullToRefreshBox(
         isRefreshing = uiState.isRefreshing,
         onRefresh = onRefresh,
@@ -835,6 +931,7 @@ fun GalleryScreen(
                             onDownload = onDownload,
                             onFavoriteLongPress = { pendingFavorite = post },
                             onDownloadLongPress = { pendingDownload = post },
+                            gridSpacing = gridSpacing,
                         )
                     }
                     if (uiState.isLoadingMore || uiState.endReached) {
@@ -879,6 +976,7 @@ fun GalleryScreen(
                             onDownload = onDownload,
                             onFavoriteLongPress = { pendingFavorite = post },
                             onDownloadLongPress = { pendingDownload = post },
+                            gridSpacing = gridSpacing,
                         )
                     }
                     if (uiState.isLoadingMore || uiState.endReached) {
