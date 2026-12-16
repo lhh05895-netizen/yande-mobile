@@ -36,13 +36,17 @@ class PrefetchQueueTest {
     }
 
     /**
-     * Three callers contend for one permit; the newest must be served first.
+     * Callers are served by **lowest order first**, whatever order they arrived in.
+     *
+     * This is the behaviour a scrolling grid needs: a screenful of tiles all queue within a
+     * few milliseconds of each other, and the user should see them load top to bottom rather
+     * than in whatever order they happened to compose.
      *
      * The order is recorded at the point a caller *passes the gate*, not when it finishes -
      * that is what a scrolling grid cares about.
      */
     @Test
-    fun `newest waiter is served first`() = runBlocking(dispatcher) {
+    fun `lowest order is served first`() = runBlocking(dispatcher) {
         val queue = PrefetchQueue(permits = 1)
         val order = mutableListOf<String>()
         val holderEntered = CompletableDeferred<Unit>()
@@ -57,20 +61,23 @@ class PrefetchQueueTest {
         }
         holderEntered.await()
 
-        // Queued in this order; served in the opposite one.
-        val first = launch { queue.run { order += "first" } }
+        // Queued high-to-low; must be served low-to-high.
+        val last = launch { queue.run(order = 2) { order += "third" } }
         yield()
-        val second = launch { queue.run { order += "second" } }
+        val middle = launch { queue.run(order = 1) { order += "second" } }
+        yield()
+        val first = launch { queue.run(order = 0) { order += "first" } }
         yield()
 
         releaseHolder.complete(Unit)
         withTimeout(TIMEOUT_MILLIS) {
             holder.join()
             first.join()
-            second.join()
+            middle.join()
+            last.join()
         }
 
-        assertEquals(listOf("second", "first"), order)
+        assertEquals(listOf("first", "second", "third"), order)
     }
 
     /**
@@ -118,6 +125,41 @@ class PrefetchQueueTest {
             repeat(20) { queue.run { count++ } }
         }
         assertEquals(20, count)
+    }
+
+    /**
+     * Cancelling a waiter at the moment its permit is handed over must not lose the permit.
+     *
+     * This is the regression test for the bug that made a tile show its cheap rendition and
+     * never load the chosen one: `release` handed a permit to a waiter that had already been
+     * cancelled, the waiter's own `release` never ran, and the slot was gone for ever. Enough
+     * of those and every later acquire waited indefinitely.
+     *
+     * Churn is what provokes it - many short-lived callers competing for two permits, most of
+     * them cancelled. If permits leaked, the final `run` below would never complete and the
+     * timeout would fail the test.
+     */
+    @Test
+    fun `survives cancellations under churn`() = runBlocking(dispatcher) {
+        val queue = PrefetchQueue(permits = 2)
+
+        val churn = launch {
+            repeat(200) { i ->
+                val job = launch { queue.run { /* held briefly */ } }
+                // Cancel roughly half of them, at varying moments - some before they queue,
+                // some while queued, some as they are handed a permit.
+                if (i % 2 == 0) {
+                    if (i % 4 == 0) yield()
+                    job.cancel()
+                }
+            }
+        }
+        withTimeout(TIMEOUT_MILLIS) { churn.join() }
+
+        // If any permit leaked, this would never complete.
+        var ran = 0
+        withTimeout(TIMEOUT_MILLIS) { queue.run { ran++ } }
+        assertEquals(1, ran)
     }
 
     private companion object {

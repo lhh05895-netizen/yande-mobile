@@ -1,6 +1,6 @@
 {
-  "version": "1.3.1",
-  "notes": "修复更新安装时可能提示「已安装更高版本」的问题：现在安装前会校验下载到的安装包版本，若拿到的是旧版本会明确提示并自动丢弃，可重新下载。",
-  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.3.1/yande-mobile-1.3.1.apk",
+  "version": "1.3.2",
+  "notes": "优化图片加载顺序：正在看的图片优先加载，切换页面不再等上一屏加载完；同一屏内按从上到下、从左到右的顺序依次加载。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.3.2/yande-mobile-1.3.2.apk",
   "apkSize": 3834639
 }

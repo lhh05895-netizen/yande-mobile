@@ -13,8 +13,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -46,11 +46,12 @@ import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.util.ImagePreloader
 import app.yandemobile.client.core.util.ImageProgressTracker
+import app.yandemobile.client.core.util.PrefetchOrder
 import app.yandemobile.client.core.util.RevealMemory
 import app.yandemobile.client.core.util.fallbackQuality
-import app.yandemobile.client.ui.components.IndeterminateOrFraction
 import app.yandemobile.client.ui.components.LocalLoadProgress
 import app.yandemobile.client.ui.components.LocalRevealGlare
+import app.yandemobile.client.ui.components.RingProgress
 import app.yandemobile.client.ui.theme.tint
 import coil3.compose.SubcomposeAsyncImage
 import coil3.compose.SubcomposeAsyncImageContent
@@ -79,15 +80,6 @@ private const val SHARPEN_SWEEP_MILLIS = 1060
 /** Opacity of the glare's tinted flanks. Higher than the core - see the grid tile. */
 private const val TINT_ALPHA = 0.55f
 
-/**
- * Width of the centred loading bar, as a fraction of the screen.
- *
- * Not full width: a bar that spans the whole screen reads as a chrome element, while a
- * shorter one looks like it belongs to the picture being fetched and leaves the rest of the
- * screen as pure black.
- */
-private const val CENTER_PROGRESS_WIDTH_FRACTION = 0.5f
-
 /** Opacity of the band's white core. Milder than the tile's - this fills the screen. */
 private const val CORE_ALPHA = 0.32f
 
@@ -104,6 +96,11 @@ private const val REVEAL_ZOOM_IN_MILLIS = 180
 
 /** How long the zoom-back takes. */
 private const val REVEAL_ZOOM_OUT_MILLIS = 360
+
+
+/** Gap between the ring and the screen edge. */
+private val RING_INSET = 16.dp
+
 private const val DOUBLE_TAP_SCALE = 2.5f
 
 /** Float comparisons on user-driven gestures need slack. */
@@ -187,8 +184,8 @@ fun ZoomableImage(
     // `revealed` latches on the first completion so a page swiped away from and back to does
     // not replay it.
     //
-    // Configuration (colour family, strength, width) comes from the shell via
-    // [LocalRevealGlare]; the shape is fixed.
+    // The glare, drawn when the picture lands - see the grid tile's copy for why it exists
+    // and how it is shaped.
     val glare = LocalRevealGlare.current
     val sharpenSweep = remember { Animatable(0f) }
     // The zoom half of the reveal.
@@ -217,7 +214,6 @@ fun ZoomableImage(
                             easing = FastOutSlowInEasing,
                         ),
                     )
-                    // Back to idle so a page nobody is upgrading composes nothing extra.
                     sharpenSweep.snapTo(0f)
                 }
                 launch {
@@ -317,6 +313,10 @@ fun ZoomableImage(
                         quality = quality ?: ImageQuality.SAMPLE,
                         widthPx = widthPx,
                         heightPx = heightPx,
+                        // The first band: this is the one picture the user is looking at -
+                        // it goes ahead of any tile still queued from the list. See
+                        // [PrefetchOrder].
+                        order = PrefetchOrder.DETAIL,
                     )
                 }
                 // A failed prefetch leaves the soft picture in place. The visible request
@@ -339,6 +339,7 @@ fun ZoomableImage(
                     .precision(Precision.INEXACT)
                     .build()
             }
+
 
         SubcomposeAsyncImage(
             model = request,
@@ -447,9 +448,16 @@ fun ZoomableImage(
                 // indicators for one wait was one too many, and the spinner said nothing
                 // about how long was left.
                 //
-                // When a fallback *is* on screen the bar moves to the picture's bottom edge
-                // instead - see the overlay below - so it never covers the artwork the user
-                // is already looking at.
+                // ## The same ring, in the middle
+                //
+                // This slot only runs when there is **nothing on screen yet** - the
+                // progressive-load fallback (when there is one) would have put a picture in
+                // the success branch instead, so arriving here means the page is black.
+                //
+                // With nothing to look at, the centre of the screen is where the eye is, so
+                // the ring goes there. A ring rather than a bar: it is the same shape the
+                // tile and the picture-on-screen case use, and it is the one everyone
+                // already reads as "percent done".
                 val prefs = LocalLoadProgress.current
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -467,15 +475,19 @@ fun ZoomableImage(
                         // user most needs to see that something is under way. Drawing the
                         // empty track covers it.
                         val fraction = ImageProgressTracker.progressOf(imageUrl) ?: 0f
-                        IndeterminateOrFraction(
+                        RingProgress(
                             fraction = fraction,
-                            color = prefs.color?.tint() ?: glare.color.tint(),
-                            modifier = Modifier
-                                .fillMaxWidth(CENTER_PROGRESS_WIDTH_FRACTION)
-                                .height(prefs.thicknessDp.dp),
+                            // Falls back to a plain white when the user gave no colour of
+                            // their own: this is the black-screen case, so white is the one
+                            // thing that reads against it.
+                            color = prefs.color?.tint() ?: Color.White,
+                            strokePx = with(LocalDensity.current) {
+                                prefs.thicknessDp.dp.toPx()
+                            },
+                            modifier = Modifier.size(prefs.ringSizeDp.dp),
                         )
                     } else {
-                        // The user turned the progress bar off. The spinner is what shows
+                        // The user turned the progress ring off. The spinner is what shows
                         // that something is happening at all, so it stays as the fallback
                         // rather than leaving a black screen.
                         CircularProgressIndicator(
@@ -507,15 +519,12 @@ fun ZoomableImage(
                         val diagonal = hypot(w, h)
                         val ux = w / diagonal
                         val uy = h / diagonal
-                        // The user's width, as on the tile: 0.5 is the tuned default.
                         val bandWidth = diagonal *
                             (SHARPEN_SWEEP_BAND_FRACTION * (0.5f + glare.width))
                         val travel = diagonal + bandWidth * 2f
                         val head = travel * sweepProgress
                         val startDist = head - bandWidth
                         val endDist = head
-                        // The user's strength scales every stop, so one control works
-                        // whatever colour is chosen.
                         val gain = 0.4f + glare.intensity * 1.2f
                         val tintAlpha = (TINT_ALPHA * gain).coerceIn(0f, 1f)
                         val coreAlpha = (CORE_ALPHA * gain).coerceIn(0f, 1f)
@@ -524,8 +533,6 @@ fun ZoomableImage(
                             brush = Brush.linearGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    // The chosen colour, stronger than the core - see the
-                                    // grid tile's copy of these two constants.
                                     tint.copy(alpha = tintAlpha),
                                     Color.White.copy(alpha = coreAlpha),
                                     tint.copy(alpha = tintAlpha),
@@ -541,43 +548,29 @@ fun ZoomableImage(
             )
         }
 
-        // The loading bar for a page that already has a picture on screen - the
+        // The loading progress for a page that already has a picture on screen - the
         // progressive-load case, where a cheap rendition is showing and the chosen one is
         // still arriving.
         //
-        // ### Why this reads `imageUrl` and not `displayUrl`
-        //
-        // The bytes being waited for are always the **chosen** rendition's - with
-        // progressive loading on they are fetched by the preloader, which requests
-        // `imageUrl` too. The previous version gated on `displayUrl == imageUrl`, which is
-        // false for exactly this case (displayUrl is the cheap fallback), so the bar never
-        // appeared while a fallback was showing: the one scenario it was written for.
-        //
-        // ### The shape, and why it is not the same as the black-screen case
-        //
-        // Here there is already a photograph on screen, so the bar must not cover it. It
-        // runs along the bottom edge instead - see the black-screen case in the `loading`
-        // slot for the centred form.
-        //
-        // It is drawn only while the chosen rendition is genuinely in flight: the track entry
-        // exists from the first byte to the last and is dropped on completion, at which point
-        // `onSuccess` fires and the reveal glare takes over. The two never overlap.
+        // A ring in the bottom-right corner rather than a frame round the picture: the frame
+        // was always there, so it read as chrome rather than as progress, and a bar along one
+        // edge is easy to miss on a full-bleed photo. A ring is the shape everyone already
+        // reads as "percent done", and it neither covers the artwork nor surrounds it.
         val progressPrefs = LocalLoadProgress.current
         val targetInFlight = if (progressPrefs.enabled) {
             ImageProgressTracker.progressOf(imageUrl)
         } else {
             null
         }
-        // Only when a fallback is actually on screen: with no fallback the picture area is
-        // black and the centred bar in the `loading` slot owns this state instead.
         if (targetInFlight != null && displayUrl != imageUrl) {
-            IndeterminateOrFraction(
+            RingProgress(
                 fraction = targetInFlight,
                 color = progressPrefs.color?.tint() ?: glare.color.tint(),
+                strokePx = with(LocalDensity.current) { progressPrefs.thicknessDp.dp.toPx() },
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(progressPrefs.thicknessDp.dp),
+                    .align(Alignment.BottomEnd)
+                    .padding(RING_INSET)
+                    .size(progressPrefs.ringSizeDp.dp),
             )
         }
         }

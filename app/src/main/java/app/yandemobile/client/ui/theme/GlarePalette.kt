@@ -23,6 +23,15 @@ fun RevealGlareColor.tint(): Color = when (this) {
     RevealGlareColor.SAKURA -> Color(0xFFFFC9D8)
     RevealGlareColor.LAVENDER -> Color(0xFFD8C8FF)
     RevealGlareColor.PURE_WHITE -> Color(0xFFFFFFFF)
+    // The second batch is more saturated than the first: the pale tints read well as a wash
+    // over a photograph, but a ring drawn in one is nearly invisible on a bright picture.
+    RevealGlareColor.AMBER -> Color(0xFFFFB74D)
+    RevealGlareColor.AZURE -> Color(0xFF64B5F6)
+    RevealGlareColor.JADE -> Color(0xFF66BB6A)
+    RevealGlareColor.ROSE -> Color(0xFFF06292)
+    RevealGlareColor.CYAN -> Color(0xFF4DD0E1)
+    RevealGlareColor.CORAL -> Color(0xFFFF7043)
+    RevealGlareColor.LIME -> Color(0xFFAED581)
 }
 
 /** Label for the settings sheet. */
@@ -34,4 +43,11 @@ fun RevealGlareColor.label(): String = when (this) {
     RevealGlareColor.SAKURA -> "樱粉"
     RevealGlareColor.LAVENDER -> "淡紫"
     RevealGlareColor.PURE_WHITE -> "纯白"
+    RevealGlareColor.AMBER -> "琥珀"
+    RevealGlareColor.AZURE -> "天蓝"
+    RevealGlareColor.JADE -> "青绿"
+    RevealGlareColor.ROSE -> "玫红"
+    RevealGlareColor.CYAN -> "青色"
+    RevealGlareColor.CORAL -> "珊瑚"
+    RevealGlareColor.LIME -> "草绿"
 }

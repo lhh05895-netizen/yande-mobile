@@ -56,14 +56,20 @@ class ImagePreloader(
      * @return true when the bytes are now cached, false when the fetch failed or was
      *   skipped (blank URL, non-positive size).
      */
-    suspend fun preload(post: Post, quality: ImageQuality, widthPx: Int, heightPx: Int): Boolean {
+    suspend fun preload(
+        post: Post,
+        quality: ImageQuality,
+        widthPx: Int,
+        heightPx: Int,
+        /** Position in the loading order - lower is served first. See [PrefetchOrder]. */
+        order: Int = PrefetchOrder.LIST,
+    ): Boolean {
         val url = post.imageUrl(quality)
         if (url.isBlank() || widthPx <= 0 || heightPx <= 0) return false
-        // Queued rather than rejected, and newest-first: a tile that scrolls out drops out of
-        // the queue when its coroutine is cancelled, and the tiles the user has just flicked
-        // to are served ahead of any that are still waiting from the screen they left - see
-        // [PrefetchQueue] for why the plain semaphore got that backwards.
-        return gate.run { fetch(url, widthPx, heightPx) }
+        // Queued rather than rejected, and served in order: a tile that scrolls out drops
+        // out of the queue when its coroutine is cancelled, and the order says which of what
+        // is left matters most - see [PrefetchOrder] and [PrefetchQueue].
+        return gate.run(order) { fetch(url, widthPx, heightPx) }
     }
 
     /** The actual fetch, once the gate has been passed. */
@@ -127,7 +133,16 @@ class ImagePreloader(
          *
          * A screenful in parallel is what an ordinary grid does anyway - Coil's own
          * dispatcher runs several transfers at once - so this no longer needs to be the
-         * throttle. It stays a cap only to bound a very large screenful.
+         * throttle.
+         *
+         * But *a whole screenful* of six made the loading order invisible: with six slots and
+         * six tiles the entire screen started at once, and finished in whatever order the
+         * network happened to complete them. So the ordering was held at three for a while.
+         *
+         * Back to six: three was too tight. Measured on a slow connection, three slots against
+         * a screenful meant only three tiles ever had bytes moving, and the rest sat queued
+         * long enough that it read as "only one is loading". Six lets the whole screen
+         * progress while the [PrefetchQueue] order still decides who goes first.
          */
         const val MAX_CONCURRENT_PREFETCHES = 6
 

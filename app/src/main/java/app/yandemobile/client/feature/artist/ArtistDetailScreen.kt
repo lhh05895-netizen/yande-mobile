@@ -690,6 +690,8 @@ private fun WorksGrid(
             PostCard(
                 post = post,
                 quality = gridQuality,
+                // Prefetch in list order, top to bottom.
+                order = index,
                 // Both shortcuts are shown here, with the same gestures they carry in the
                 // gallery and favourites grids. This grid used to pass neither, which left
                 // the artist's own screen as the one place in the app where a work could be

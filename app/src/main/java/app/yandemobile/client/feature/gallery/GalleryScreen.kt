@@ -18,12 +18,14 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -90,6 +92,7 @@ import app.yandemobile.client.ui.components.LoadingBox
 import app.yandemobile.client.ui.components.HeaderBarWindowInsets
 import app.yandemobile.client.ui.components.headerBarColors
 import app.yandemobile.client.ui.components.LocalVisiblePostIds
+import app.yandemobile.client.ui.components.VisiblePosts
 import app.yandemobile.client.ui.components.headerOffset
 import app.yandemobile.client.ui.components.headerShownFraction
 import app.yandemobile.client.ui.components.headerTranslation
@@ -618,6 +621,11 @@ private fun GalleryTile(
     fixedAspectRatio: Boolean = false,
     /** Grid gutter in dp; only used to size the image request. */
     gridSpacing: Int = 8,
+    /**
+     * Position of this tile in the list, handed to the prefetch queue so a screenful loads
+     * top-to-bottom rather than in whatever order the tiles happened to compose.
+     */
+    order: Int = 0,
 ) {
     PostCard(
         post = post,
@@ -631,6 +639,7 @@ private fun GalleryTile(
         onDownloadLongPress = onDownloadLongPress,
         onClick = { onPostClick(post) },
         gridSpacing = gridSpacing,
+        order = order,
     )
 }
 
@@ -842,9 +851,9 @@ fun GalleryScreen(
     val visiblePostIds = remember(gridStyle, postsForVisibility) {
         derivedStateOf {
             if (gridStyle == GridStyle.STAGGERED) {
-                visibleIdsOf(staggeredState.layoutInfo.visibleItemsInfo.map { it.index }, postsForVisibility)
+                visiblePostsOf(staggeredState.layoutInfo.visibleItemsInfo.map { it.index }, postsForVisibility)
             } else {
-                visibleIdsOf(gridState.layoutInfo.visibleItemsInfo.map { it.index }, postsForVisibility)
+                visiblePostsOf(gridState.layoutInfo.visibleItemsInfo.map { it.index }, postsForVisibility)
             }
         }
     }
@@ -970,16 +979,20 @@ fun GalleryScreen(
                 ) {
                     // contentType lets the lazy layout skip comparing items it has already
                     // measured, which matters most when a page is appended mid-scroll.
-                    items(
+                    //
+                    // `itemsIndexed` rather than `items`: each tile needs its position to
+                    // give the prefetch queue an order - see [GalleryTile].
+                    itemsIndexed(
                         items = uiState.posts,
-                        key = { it.id },
-                        contentType = { PostCardContentType },
-                    ) { post ->
+                        key = { _, post -> post.id },
+                        contentType = { _, _ -> PostCardContentType },
+                    ) { index, post ->
                         GalleryTile(
                             post = post,
                             isFavorite = uiState.quickActions.isFavorite(post.id),
                             downloadState = uiState.quickActions.downloadState(post.id),
                             quality = gridQuality,
+                            order = index,
                             onPostClick = { tapped ->
                                 onPostClick(uiState.posts, uiState.posts.indexOf(tapped))
                             },
@@ -1048,25 +1061,32 @@ fun GalleryScreen(
 }
 
 /**
- * Ids of the posts a tile grid is showing, plus a screenful of margin at each end.
+ * The ids a tile grid is showing, split into the viewport itself and the look-ahead margin.
  *
  * Takes the visible *indexes* rather than the grid state: the two lazy layouts' item info
  * types are unrelated, so the caller projects to indexes before calling in.
  *
  * The margin is the size of the visible range itself - the same "about a screenful" figure the
  * grid uses for pagination - which keeps the next screenful from being all-blurry when a
- * small flick brings it into view, without paying to fetch the whole list.
+ * small flick brings it into view, without paying to fetch the whole list. It is kept
+ * separate from the visible range; see [LocalVisiblePostIds] for how the difference becomes a
+ * prefetch order.
  */
-private fun visibleIdsOf(visibleIndexes: List<Int>, posts: List<Post>): Set<Long> {
-    if (visibleIndexes.isEmpty()) return emptySet()
+private fun visiblePostsOf(visibleIndexes: List<Int>, posts: List<Post>): VisiblePosts {
+    if (visibleIndexes.isEmpty()) return VisiblePosts()
     val margin = visibleIndexes.size
+    val onScreen = HashSet<Long>(margin * 2)
+    for (i in visibleIndexes) {
+        posts.getOrNull(i)?.let { onScreen += it.id }
+    }
+    val inMargin = HashSet<Long>(margin * 2)
     val lo = (visibleIndexes.min() - margin).coerceAtLeast(0)
     val hi = visibleIndexes.max() + margin
-    val ids = HashSet<Long>(margin * 4)
     for (i in lo..hi) {
-        posts.getOrNull(i)?.let { ids += it.id }
+        val post = posts.getOrNull(i) ?: continue
+        if (post.id !in onScreen) inMargin += post.id
     }
-    return ids
+    return VisiblePosts(onScreen = onScreen, inMargin = inMargin)
 }
 
 /**

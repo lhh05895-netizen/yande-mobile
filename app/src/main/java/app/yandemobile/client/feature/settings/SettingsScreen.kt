@@ -106,6 +106,7 @@ fun SettingsRoute(
     onLoadProgressEnabled: (Boolean) -> Unit,
     onLoadProgressColor: (RevealGlareColor?) -> Unit,
     onLoadProgressThickness: (Float) -> Unit,
+    onLoadProgressRingSize: (Float) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -135,6 +136,7 @@ fun SettingsRoute(
         onLoadProgressEnabled = onLoadProgressEnabled,
         onLoadProgressColor = onLoadProgressColor,
         onLoadProgressThickness = onLoadProgressThickness,
+        onLoadProgressRingSize = onLoadProgressRingSize,
         onExclusiveNoticeShown = onExclusiveNoticeShown,
         onClearCache = onClearCache,
         onImageCacheProfile = onImageCacheProfile,
@@ -168,6 +170,7 @@ fun SettingsScreen(
     onLoadProgressEnabled: (Boolean) -> Unit,
     onLoadProgressColor: (RevealGlareColor?) -> Unit,
     onLoadProgressThickness: (Float) -> Unit,
+    onLoadProgressRingSize: (Float) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -553,6 +556,7 @@ fun SettingsScreen(
             onEnabled = onLoadProgressEnabled,
             onColor = onLoadProgressColor,
             onThickness = onLoadProgressThickness,
+            onRingSize = onLoadProgressRingSize,
             onDismiss = { sheet = null },
         )
 
@@ -1442,6 +1446,7 @@ private fun LoadProgressSheet(
     onEnabled: (Boolean) -> Unit,
     onColor: (RevealGlareColor?) -> Unit,
     onThickness: (Float) -> Unit,
+    onRingSize: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -1492,6 +1497,19 @@ private fun LoadProgressSheet(
                         onThickness(
                             LoadProgress.MIN_THICKNESS_DP +
                                 fraction * (LoadProgress.MAX_THICKNESS_DP - LoadProgress.MIN_THICKNESS_DP),
+                        )
+                    },
+                )
+
+                GlareSlider(
+                    label = "大小",
+                    value = (progress.ringSizeDp - LoadProgress.MIN_RING_SIZE_DP) /
+                        (LoadProgress.MAX_RING_SIZE_DP - LoadProgress.MIN_RING_SIZE_DP),
+                    valueLabel = "${progress.ringSizeDp.toInt()} 像素",
+                    onValueChange = { fraction ->
+                        onRingSize(
+                            LoadProgress.MIN_RING_SIZE_DP +
+                                fraction * (LoadProgress.MAX_RING_SIZE_DP - LoadProgress.MIN_RING_SIZE_DP),
                         )
                     },
                 )

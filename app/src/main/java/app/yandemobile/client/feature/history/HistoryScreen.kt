@@ -221,6 +221,8 @@ fun HistoryScreen(
                         PostCard(
                             post = post,
                             quality = gridQuality,
+                            // Prefetch in list order, top to bottom.
+                            order = index,
                             isFavorite = uiState.quickActions.isFavorite(post.id),
                             downloadState = uiState.quickActions.downloadState(post.id),
                             onToggleFavorite = { onToggleFavorite(post) },

@@ -502,6 +502,8 @@ fun FavoriteScreen(
                                 PostCard(
                                     post = post,
                                     quality = gridQuality,
+                                    // Prefetch in list order, top to bottom.
+                                    order = index,
                                     // Both badges are shown here. The heart is always filled
                                     // on this screen — that is the point of the screen —
                                     // but drawing it is what tells the user the state at a

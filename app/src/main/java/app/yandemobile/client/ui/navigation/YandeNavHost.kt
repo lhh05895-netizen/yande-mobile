@@ -407,6 +407,7 @@ fun YandeNavHost(
         onLoadProgressEnabled = themeViewModel::setLoadProgressEnabled,
         onLoadProgressColor = themeViewModel::setLoadProgressColor,
         onLoadProgressThickness = themeViewModel::setLoadProgressThickness,
+        onLoadProgressRingSize = themeViewModel::setLoadProgressRingSize,
         onExclusiveNoticeShown = themeViewModel::consumeExclusiveNotice,
         onClearCache = themeViewModel::clearCache,
         onImageCacheProfile = themeViewModel::setImageCacheProfile,

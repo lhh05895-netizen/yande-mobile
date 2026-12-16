@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -60,11 +59,12 @@ import app.yandemobile.client.core.util.ImagePreloader
 import app.yandemobile.client.core.util.ImageProgressTracker
 import app.yandemobile.client.core.util.RevealMemory
 import app.yandemobile.client.core.util.fallbackQuality
-import app.yandemobile.client.ui.components.IndeterminateOrFraction
 import app.yandemobile.client.ui.components.LocalLoadProgress
 import app.yandemobile.client.ui.components.LocalProgressiveImages
 import app.yandemobile.client.ui.components.LocalRevealGlare
+import app.yandemobile.client.ui.components.RingProgress
 import app.yandemobile.client.ui.components.isPostVisible
+import app.yandemobile.client.ui.components.prefetchOrderOf
 import app.yandemobile.client.ui.theme.tint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -83,6 +83,9 @@ private const val MAX_RATIO = 2.5f
 
 /** Matches the grid's default `gridSpacing`, used when a caller does not pass one. */
 private const val DEFAULT_GRID_SPACING = 8
+
+/** Gap between the ring and the tile's edge. */
+private val RING_INSET = 6.dp
 
 /**
  * The "sharper photo has landed" glare.
@@ -176,6 +179,11 @@ fun PostCard(
      * that follows scrambled the grid's scroll position.
      */
     gridSpacing: Int = DEFAULT_GRID_SPACING,
+    /**
+     * Position of this tile in the list, handed to the prefetch queue so a screenful loads
+     * top to bottom instead of in whatever order the tiles happened to compose.
+     */
+    order: Int = 0,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -306,6 +314,9 @@ fun PostCard(
         // When no grid publishes a set (any screen that does not opt in), [isPostVisible]
         // answers true and behaviour is exactly as before.
         val isVisible = isPostVisible(post.id)
+        // Where this tile sits in the loading order: on-screen beats margin, and within each
+        // band the index decides. See [PrefetchOrder].
+        val prefetchOrder = prefetchOrderOf(post.id, order)
         LaunchedEffect(post.id, imageUrl, fallbackUrl, widthPx, heightPx, isVisible) {
             if (fallbackUrl.isBlank() || showTarget) return@LaunchedEffect
             if (widthPx <= 0 || heightPx <= 0) return@LaunchedEffect
@@ -322,7 +333,7 @@ fun PostCard(
                 return@LaunchedEffect
             }
             val fetched = withContext(Dispatchers.IO) {
-                preloader.preload(post, quality, widthPx, heightPx)
+                preloader.preload(post, quality, widthPx, heightPx, prefetchOrder)
             }
             // Only flip on a real success. A failed prefetch leaves the cheap rendition on
             // screen rather than the tile's error state - a deck of soft pictures is better
@@ -355,23 +366,21 @@ fun PostCard(
         // clears, so scrolling back to a tile the user has already seen does not replay it.
         // A grid where every re-entry flickered light would be exhausting.
         //
-        // The configuration comes from the shell via [LocalRevealGlare] - colour family,
-        // strength and band width, all user-chosen. What is not configurable is the shape:
-        // a diagonal band with a white core that slides once and leaves.
-        val glare = LocalRevealGlare.current
-        val sharpenSweep = remember { Animatable(0f) }
-        // The zoom half of the reveal: the picture swells slightly and eases back.
-        val revealScale = remember { Animatable(1f) }
-        // Whether this picture has already played its reveal is not kept here - see
-        // [RevealMemory] for why a `remember` flag could not work: a lazy grid disposes the
-        // tiles that scroll off screen, so the flag was rebuilt on every re-entry and the
-        // glare fired again each time the user scrolled back.
-
+        // It plays **once per tile per spot** - see [RevealMemory] for why that record cannot
+        // live in a `remember` flag: a lazy grid disposes the tiles that scroll off screen,
+        // so the flag was rebuilt on every re-entry and the animation fired again each time
+        // the user scrolled back.
+        //
         // Triggered from the image's own onSuccess below rather than from a state flag.
         //
         // Only the **chosen** rendition counts: with progressive loading on, the cheap
-        // preview would otherwise trigger a second glare mid-flight, and two glares in a row
-        // is noise rather than a moment. See [onImageLoaded].
+        // preview also lands here first; playing the glare for it would put a second one in
+        // the middle of the swap, which is noise rather than a moment. `displayUrl ==
+        // imageUrl` is exactly "this is the chosen rendition".
+        val glare = LocalRevealGlare.current
+        val sharpenSweep = remember { Animatable(0f) }
+        val revealScale = remember { Animatable(1f) }
+
         val playReveal = {
             // `consume` both asks and marks: true the first time this post arrives at this
             // quality in this spot, false for every later onSuccess - including the ones
@@ -388,13 +397,9 @@ fun PostCard(
                                 easing = FastOutSlowInEasing,
                             ),
                         )
-                        // Snap back to idle so an idle tile composes nothing - see the
-                        // overlay.
                         sharpenSweep.snapTo(0f)
                     }
                     launch {
-                        // In, then back out: the tile grows a touch and settles to rest.
-                        // Starting from the resting value is what makes the swell visible.
                         revealScale.snapTo(1f)
                         revealScale.animateTo(
                             targetValue = REVEAL_PEAK_SCALE,
@@ -446,33 +451,17 @@ fun PostCard(
         // the controls are never obscured, and only while it is running - an idle tile (which
         // is nearly always) composes nothing extra at all.
         //
-        // ## The loading bar, and why it cannot overlap the glare
+        // The loading bar is drawn as a **frame** around the tile while its bytes are still
+        // moving - see the note above about why it and the glare never coexist.
         //
-        // The bar is drawn only while bytes are still moving for the **chosen** rendition.
-        // The moment the transfer ends the tracker drops the entry, the bar vanishes, and
-        // only then does `onSuccess` fire and the glare start. The two are never on screen
-        // together - see [revealed], which latches on completion and gates the glare.
+        // A frame rather than a bar along the bottom edge: on a tile that fills with artwork
+        // a single edge is easy to miss, and over a dark picture it is nearly invisible. A
+        // frame surrounds the whole tile, so it cannot be overlooked - and it cannot be
+        // mistaken for part of the artwork because it sits on every edge at once.
         //
-        // Only the chosen rendition is tracked (`imageUrl`), never the fallback: with
-        // progressive loading on, the cheap preview arrives first, and drawing a bar for it
-        // would show the bar starting over in the middle of the tile's life.
-        //
-        // A cached picture has no in-flight bytes at all, so the bar never appears for it -
-        // which is right: there is no wait to make legible.
-        //
-        // Read from the tracker state map. Reading it here is what recomposes the tile as
-        // the number moves; the tile is redrawn, not relaid out - the bar is drawn, not
-        // laid out.
-        // ### Why this reads `imageUrl` and not `displayUrl`
-        //
-        // The bytes being waited for are always the **chosen** rendition's - with progressive
-        // loading on they are fetched by the preloader, which requests `imageUrl` too. An
-        // earlier version gated on `displayUrl == imageUrl`, which is false for exactly that
-        // case (displayUrl is the cheap fallback), so the bar never appeared while a fallback
-        // was showing: the one scenario it was written for.
-        //
-        // Never drawn for the cheap rendition itself: it lands first and quickly, and a bar
-        // for it would appear and then restart the instant the real image began.
+        // Two shapes, chosen by what the tracker knows:
+        // * a known total -> the frame fills clockwise from the top-left;
+        // * no total (a chunked response) -> a short arc chases round it.
         val progressPrefs = LocalLoadProgress.current
         val loadFraction = if (progressPrefs.enabled) {
             ImageProgressTracker.progressOf(imageUrl)
@@ -481,14 +470,6 @@ fun PostCard(
         }
         val barColor = progressPrefs.color?.tint() ?: glare.color.tint()
 
-        // One wide diagonal band, not a hairline: a thin sweep along the bottom edge was
-        // tried first and vanished in practice - it was too small to notice on a tile the
-        // eye is only passing over, and it read like a progress bar. A broad band sliding
-        // across the whole picture is unmissable, and because it travels rather than grows it
-        // reads as a highlight passing over a finished photo rather than as loading.
-        //
-        // Its colour is a cool neutral white - see [GLARE_TINT] - transparent at both edges of
-        // the band, so there is a soft leading and trailing edge instead of a hard stripe.
         if (sweepProgress > 0f) {
             Box(
                 modifier = Modifier
@@ -504,23 +485,14 @@ fun PostCard(
                         val diagonal = hypot(w, h)
                         val ux = w / diagonal
                         val uy = h / diagonal
-                        // The user's width: 0.5 is the tuned default, the ends are "barely
-                        // wider than the highlight" and "a wash across most of the tile".
                         val bandWidth = diagonal *
                             (SHARPEN_SWEEP_BAND_FRACTION * (0.5f + glare.width))
                         // Travel far enough to clear both corners: the band is fully outside
-                        // the tile at progress 0 and again at progress 1, so nothing is left
-                        // half-lit at either end.
+                        // the tile at progress 0 and again at progress 1.
                         val travel = diagonal + bandWidth * 2f
-                        // Distance along the diagonal to the band's leading edge.
                         val head = travel * sweepProgress
-                        // The gradient axis runs *along* the diagonal, and the band is the
-                        // span between two stops on it. Both edges fade out, so the band
-                        // has no hard boundary to look like a stripe.
                         val startDist = head - bandWidth
                         val endDist = head
-                        // The user's strength scales every stop, so one control works
-                        // whatever colour is chosen.
                         val gain = 0.4f + glare.intensity * 1.2f
                         val tintAlpha = (TINT_ALPHA * gain).coerceIn(0f, 1f)
                         val coreAlpha = (CORE_ALPHA * gain).coerceIn(0f, 1f)
@@ -529,20 +501,11 @@ fun PostCard(
                             brush = Brush.linearGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    // The tint side of the band, in the chosen colour. Its
-                                    // alpha is now *higher* than the core's, which is what
-                                    // makes the chosen colour visible at all: while the white
-                                    // core was the brightest stop, every colour in the set
-                                    // looked the same behind it.
                                     tint.copy(alpha = tintAlpha),
-                                    // The highlight: a white core, present but no longer
-                                    // brighter than the tint around it.
                                     Color.White.copy(alpha = coreAlpha),
                                     tint.copy(alpha = tintAlpha),
                                     Color.Transparent,
                                 ),
-                                // `start`/`end` are points on the tile, so the diagonal unit
-                                // vector scaled by distance gives them.
                                 start = Offset(ux * startDist, uy * startDist),
                                 end = Offset(ux * endDist, uy * endDist),
                             ),
@@ -553,23 +516,20 @@ fun PostCard(
             )
         }
 
-        // The loading bar. Drawn along the bottom edge of the tile and only while its bytes
-        // are still moving - see the note above about why it and the glare never coexist.
+        // The loading progress, as a ring in the tile's bottom-right corner.
         //
-        // Two shapes:
-        // * a known total -> a bar that fills from the left, which is the honest reading of
-        //   "how much longer";
-        // * no total (a chunked response) -> a short segment sliding back and forth, the
-        //   standard way to say "still going" without inventing a denominator.
+        // A corner ring rather than a frame round the picture or a bar along an edge: it is
+        // the one shape everyone already reads as "percent done", and being small and off to
+        // one side it neither covers the artwork nor reads as chrome. See [RingProgress].
         if (loadFraction != null) {
-            val thickness = progressPrefs.thicknessDp.dp
-            IndeterminateOrFraction(
+            RingProgress(
                 fraction = loadFraction,
                 color = barColor,
+                strokePx = with(density) { progressPrefs.thicknessDp.dp.toPx() },
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(thickness),
+                    .align(Alignment.BottomEnd)
+                    .padding(RING_INSET)
+                    .size(progressPrefs.ringSizeDp.dp),
             )
         }
 

@@ -325,6 +325,11 @@ class ThemeViewModel(
         viewModelScope.launch { settings.setLoadProgressThickness(thicknessDp) }
     }
 
+    /** Sets the ring's diameter, in dp. */
+    fun setLoadProgressRingSize(sizeDp: Float) {
+        viewModelScope.launch { settings.setLoadProgressRingSize(sizeDp) }
+    }
+
     /** Clears the one-shot cleanup notice once it has been shown. */
     fun consumeExclusiveNotice() {
         exclusiveNotice.value = null

@@ -1,14 +1,33 @@
 package app.yandemobile.client.core.util
 
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshots.Snapshot
 
 /**
  * Where every in-flight image stands, keyed by URL.
  *
- * Filled by [ImageProgressInterceptor] as bytes arrive, read by the tiles to draw their
- * loading bar. A `mutableStateMapOf` rather than a flow: the reader is a composable that
- * wants to redraw the moment its own URL's number moves, and a state map gives exactly that
- * without per-URL subscriptions to manage.
+ * Filled by [app.yandemobile.client.core.network.ImageProgressInterceptor] as bytes arrive,
+ * read by the tiles to draw their loading bar.
+ *
+ * ## Threading
+ *
+ * The writer is OkHttp's network thread; the reader is a composable on the main thread.
+ * Compose snapshot state is safe to write from any thread **as long as the writes are
+ * applied and announced** - which is what a plain write from a non-Compose thread does not
+ * do on its own.
+ *
+ * * `mutableStateMapOf` writes go to whatever snapshot is current for the calling thread.
+ *   On a thread that never touched the snapshot system that is the global snapshot, which is
+ *   applied immediately - but the recomposer is not woken until someone calls
+ *   [Snapshot.sendApplyNotifications]. Nothing here used to, so the map changed and the UI
+ *   never heard about it.
+ * * Wrapping the write in `Snapshot.withMutableSnapshot` (which was the first fix) is **not**
+ *   a fix: it creates a *new* snapshot, so the entry ends up owned by a snapshot newer than
+ *   the one the recomposer is reading from, and reading it from there throws
+ *   `IllegalStateException: Reading a state that was created after the snapshot was taken`.
+ *   That crashed the app on every tile.
+ *
+ * So: a plain write, then one `sendApplyNotifications` to wake the recomposer.
  *
  * ## Why percentages are reported only sometimes
  *
@@ -47,10 +66,14 @@ object ImageProgressTracker {
         } else {
             UNKNOWN
         }
+        // Wakes the recomposer. Called from the network thread, so it has to be explicit -
+        // see the class comment.
+        Snapshot.sendApplyNotifications()
     }
 
     /** Drops [url] once its transfer is over - success, failure or cancellation alike. */
     fun clear(url: String) {
         fractions.remove(url)
+        Snapshot.sendApplyNotifications()
     }
 }

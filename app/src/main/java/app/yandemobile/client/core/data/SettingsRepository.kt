@@ -336,6 +336,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
                 enabledRaw = prefs[KEY_PROGRESS_ENABLED],
                 colorRaw = prefs[KEY_PROGRESS_COLOR],
                 thicknessRaw = prefs[KEY_PROGRESS_THICKNESS],
+                ringSizeRaw = prefs[KEY_PROGRESS_RING_SIZE],
             )
         }
 
@@ -355,6 +356,15 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             it[KEY_PROGRESS_THICKNESS] = thicknessDp.coerceIn(
                 LoadProgress.MIN_THICKNESS_DP,
                 LoadProgress.MAX_THICKNESS_DP,
+            )
+        }
+    }
+
+    suspend fun setLoadProgressRingSize(sizeDp: Float) {
+        dataStore.edit {
+            it[KEY_PROGRESS_RING_SIZE] = sizeDp.coerceIn(
+                LoadProgress.MIN_RING_SIZE_DP,
+                LoadProgress.MAX_RING_SIZE_DP,
             )
         }
     }
@@ -394,6 +404,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_PROGRESS_ENABLED = booleanPreferencesKey("load_progress_enabled")
         private val KEY_PROGRESS_COLOR = stringPreferencesKey("load_progress_color")
         private val KEY_PROGRESS_THICKNESS = floatPreferencesKey("load_progress_thickness")
+        private val KEY_PROGRESS_RING_SIZE = floatPreferencesKey("load_progress_ring_size")
         private val KEY_GRID_STYLE = stringPreferencesKey("grid_style")
         private val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
         private val KEY_IMAGE_CACHE_PROFILE = stringPreferencesKey("image_cache_profile")

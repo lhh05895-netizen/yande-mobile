@@ -3,45 +3,43 @@ package app.yandemobile.client.core.util
 import kotlinx.coroutines.CompletableDeferred
 
 /**
- * A concurrency gate whose slots go to the **most recently queued** caller first.
+ * A concurrency gate whose slots go to the waiter with the **lowest [order]**.
  *
- * ## The problem with a plain semaphore
+ * ## Why order and not first-come
  *
- * [kotlinx.coroutines.sync.Semaphore] hands out slots first-come-first-served. In a scrolling
- * grid that is the wrong order. A grid keeps a screenful of margin, so the tiles of the
- * screen the user just left are still queued; when they flick to the next screen, the tiles
- * they are now looking at line up *behind* those. Measured: several seconds of nothing
- * happening after a flick, because the new screen's bytes did not start until the old
- * screen's had finished.
+ * [kotlinx.coroutines.sync.Semaphore] hands out slots first-come-first-served, which in a
+ * scrolling grid is the wrong order in both directions:
  *
- * Nothing was being wasted - both sets are queued - the work was just in the wrong order.
+ * * **Flicking across screens** - the tiles of the screen the user left are still queued (a
+ *   grid keeps a screenful of margin), so the tiles they are now looking at line up *behind*
+ *   them. Measured: several seconds before the new screen's bytes even started.
+ * * **Within one screen** - a screenful of tiles all queue within a few milliseconds of each
+ *   other, so which one goes first is arbitrary. With no order the user cannot tell what is
+ *   loading: nine bars start and finish at random.
  *
- * ## What this does instead
+ * So a caller passes its position in the list, and the lowest goes first. A screenful is
+ * then served top to bottom, left to right, with the current screen ahead of any screen the
+ * user has left - one rule covers both cases.
  *
- * A slot that frees up goes to the **last** waiter in the queue rather than the first. The
- * queue always holds the tiles around wherever the user is now, so the newest arrival is the
- * one at the middle of the screen in the common case, and is never a tile already scrolled
- * past.
+ * ## Why an order and not a real priority number
  *
- * ## Why "last" rather than a real priority value
- *
- * A priority would mean the grid telling this class how near the viewport centre each tile
- * is - a second channel of state to keep in sync, for an ordering that is already right in
- * practice: within one flick, later-requested tiles are nearer to where the user landed.
- * Reversing the queue is the whole fix and it needs nothing from its callers.
- *
- * ## Why `synchronized` and not a `Mutex`
- *
- * Everything guarded here is a few instructions of plain memory work - a counter, a deque,
- * a `complete` call. A suspending mutex would mean the release path (which runs in a
- * `finally`, where suspending is not allowed) could not take it at all. A plain monitor is
- * the right tool, and it never spans a suspension: [acquire] releases it before awaiting.
+ * The index in the grid *is* the priority: smaller is nearer the top of what is on screen.
+ * Deriving anything more elaborate (distance to the viewport centre, an urgency score) would
+ * mean a second channel of state to keep in sync, for an ordering that is already obvious to
+ * the eye.
  *
  * ## Cancellation
  *
  * Each waiter holds a [CompletableDeferred] it suspends on. Cancelling the coroutine cancels
  * that deferred, and the entry is skipped when its turn comes - so a tile that scrolls away
  * is dropped from the queue without anyone having to deregister it.
+ *
+ * ## Why `synchronized` and not a `Mutex`
+ *
+ * Everything guarded here is a few instructions of plain memory work - a counter, a list, a
+ * `complete` call. A suspending mutex would mean the release path (which runs in a `finally`,
+ * where suspending is not allowed) could not take it at all. A plain monitor is the right
+ * tool, and it never spans a suspension: [acquire] releases it before awaiting.
  */
 internal class PrefetchQueue(permits: Int) {
 
@@ -52,17 +50,24 @@ internal class PrefetchQueue(permits: Int) {
     /** Slots currently handed out. Guarded by [lock]. */
     private var inFlight = 0
 
-    /** Queued callers, oldest first. Slots are handed out from the **last** entry. */
-    private val waiting = ArrayDeque<CompletableDeferred<Unit>>()
+    /** One queued caller, with the order it is competing under. */
+    private class Waiter(val order: Int, val gate: CompletableDeferred<Unit>)
+
+    /** Queued callers, in no particular order - [release] scans for the lowest [Waiter.order]. */
+    private val waiting = mutableListOf<Waiter>()
 
     /**
-     * Runs [block] once a slot is free, taking the slot **ahead of** any earlier waiter.
+     * Runs [block] once a slot is free, taking it ahead of any waiter with a larger [order].
      *
      * The slot is held for the duration of [block] and released when it returns or throws -
      * including when the coroutine is cancelled.
+     *
+     * @param order position in the list being loaded; lower goes first. Callers that have no
+     *   meaningful position can pass a constant, in which case this behaves like a plain
+     *   semaphore.
      */
-    suspend fun <T> run(block: suspend () -> T): T {
-        acquire()
+    suspend fun <T> run(order: Int = 0, block: suspend () -> T): T {
+        acquire(order)
         try {
             return block()
         } finally {
@@ -70,40 +75,76 @@ internal class PrefetchQueue(permits: Int) {
         }
     }
 
-    private suspend fun acquire() {
-        val gate: CompletableDeferred<Unit>? = synchronized(lock) {
+    private suspend fun acquire(order: Int) {
+        val waiter = synchronized(lock) {
             if (inFlight < permits) {
                 inFlight++
                 null
             } else {
-                CompletableDeferred<Unit>().also { waiting.addLast(it) }
+                Waiter(order, CompletableDeferred<Unit>()).also { waiting.add(it) }
             }
-        }
+        } ?: return
+
         // Awaited *outside* the monitor: this is the only suspension point, and holding a
         // lock across it would block every other caller's acquire and every release.
-        gate?.await()
+        try {
+            waiter.gate.await()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // ### Why the waiter has to be removed by hand
+            //
+            // Cancelling the coroutine that is suspended in `await` cancels *the await*, not
+            // the deferred - so `isCompleted` stayed false and a dead waiter went on competing
+            // for the pick in `release`. When it won, `complete` succeeded (the deferred was
+            // still live), the permit was handed to a coroutine that no longer existed, and
+            // its `release` never ran: the slot was lost for ever. Measured as a test that
+            // hung and every later prefetch waiting indefinitely.
+            //
+            // So a cancelled waiter takes itself out of the queue here, and [release] never
+            // sees it.
+            synchronized(lock) { waiting.remove(waiter) }
+            throw e
+        }
     }
 
     private fun release() {
-        // Looped because a hand-off can still fail: if the woken waiter was cancelled in the
-        // instant between being picked and `complete` succeeding, its `release` will never
-        // run and the permit would be lost for ever. Re-trying the hand-off here hands that
-        // permit to the next waiter instead.
+        // ### Why this is a loop, and why the counter is decremented here
+        //
+        // A hand-off can fail: the waiter picked out of the queue may be cancelled in the
+        // instant between being picked and `complete` succeeding. Its `release` will then
+        // never run, so this permit has no owner any more.
+        //
+        // The first version of this loop lost that permit - it only decremented `inFlight`
+        // when the queue was empty, and assumed a picked waiter always took ownership. A few
+        // such races drove `inFlight` to the ceiling with nobody holding the slots, every
+        // later `acquire` waited for ever, and the symptom was that a tile showed its cheap
+        // rendition and then **never** loaded the chosen one: the visible request is not
+        // queued, only the prefetch is.
+        //
+        // So ownership is only given up once a waiter actually accepts: `inFlight` is
+        // decremented unless `complete` returned true.
         while (true) {
+            // The pick, the decision and the counter change all happen under one lock, so an
+            // `acquire` on another thread cannot slip in between "queue is empty" and
+            // "decrement" and end up sharing a permit with nobody.
             val next = synchronized(lock) {
-                // Newest first - see the class comment. A cancelled waiter is one whose
-                // deferred is already completed; drop those and try the one behind it.
-                var candidate = waiting.removeLastOrNull()
-                while (candidate != null && candidate.isCompleted) {
-                    candidate = waiting.removeLastOrNull()
-                }
-                // No live waiter: give the slot back to the pool rather than passing it on.
-                if (candidate == null) inFlight--
-                candidate
+                // A cancelled waiter is one whose deferred is already completed; drop those
+                // and keep looking, so a dead entry cannot win the pick. Since [acquire]
+                // removes its own entry on cancellation this is belt and braces, but a
+                // completed gate is still not something to hand a permit to.
+                waiting.removeAll { it.gate.isCompleted }
+                // Lowest order first - a screenful is then served top to bottom. Ties are
+                // broken by list order, which is fine: equal orders mean "no preference".
+                val best = waiting.minByOrNull { it.order }
+                if (best != null) waiting.remove(best)
+                // Queue empty: nobody to hand the permit to, so return it to the pool.
+                if (best == null) inFlight--
+                best
             } ?: return
+
             // Completed outside the monitor so the woken coroutine cannot run its
             // continuation while this thread still holds the lock.
-            if (next.complete(Unit)) return
+            if (next.gate.complete(Unit)) return
+
             // `complete` returned false: the waiter had already been cancelled, so this
             // permit is still unclaimed and the loop tries the next one.
         }

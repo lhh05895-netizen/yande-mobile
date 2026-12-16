@@ -42,6 +42,27 @@ enum class RevealGlareColor {
 
     /** Neutral white, the most restrained of the set. */
     PURE_WHITE,
+
+    /** Warm orange, like a sodium lamp. */
+    AMBER,
+
+    /** Clear blue, more saturated than [ICE_BLUE]. */
+    AZURE,
+
+    /** Warm green, like a traffic light. */
+    JADE,
+
+    /** Saturated pink-red, the strongest of the set. */
+    ROSE,
+
+    /** Bright cyan, almost a glow. */
+    CYAN,
+
+    /** Deep orange-red, like a sunset. */
+    CORAL,
+
+    /** Grass green, clearly different from [MINT]. */
+    LIME,
     ;
 
     companion object {
