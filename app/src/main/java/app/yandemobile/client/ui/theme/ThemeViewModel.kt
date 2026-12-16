@@ -16,6 +16,7 @@ import app.yandemobile.client.core.data.GridStyle
 import app.yandemobile.client.core.data.ImageCacheProfile
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.data.ThemeMode
+import app.yandemobile.client.core.model.LoadProgress
 import app.yandemobile.client.core.model.RevealGlare
 import app.yandemobile.client.core.model.RevealGlareColor
 import app.yandemobile.client.core.database.DatabaseBackup
@@ -117,6 +118,12 @@ data class AppSettingsUiState(
      * [app.yandemobile.client.ui.components.LocalRevealGlare].
      */
     val revealGlare: RevealGlare = RevealGlare(),
+    /**
+     * How the "bytes are still arriving" bar looks. See [LoadProgress].
+     *
+     * Independent of [revealGlare]: switching this off leaves the reveal animation alone.
+     */
+    val loadProgress: LoadProgress = LoadProgress(),
 ) {
     val downloadCollectionName: String
         get() = downloadCollections.firstOrNull { it.id == downloadCollectionId }?.name
@@ -210,6 +217,8 @@ class ThemeViewModel(
             state.copy(progressiveDetailLoad = enabled)
         }.combine(settings.revealGlare) { state, glare ->
             state.copy(revealGlare = glare)
+        }.combine(settings.loadProgress) { state, progress ->
+            state.copy(loadProgress = progress)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -299,6 +308,21 @@ class ThemeViewModel(
     /** Sets how wide the glare's band is, 0..1. */
     fun setGlareWidth(width: Float) {
         viewModelScope.launch { settings.setGlareWidth(width) }
+    }
+
+    /** Turns the loading progress bar on or off. */
+    fun setLoadProgressEnabled(enabled: Boolean) {
+        viewModelScope.launch { settings.setLoadProgressEnabled(enabled) }
+    }
+
+    /** Picks the bar's colour. Null follows the glare's colour. */
+    fun setLoadProgressColor(color: RevealGlareColor?) {
+        viewModelScope.launch { settings.setLoadProgressColor(color) }
+    }
+
+    /** Sets how thick the bar is, in dp. */
+    fun setLoadProgressThickness(thicknessDp: Float) {
+        viewModelScope.launch { settings.setLoadProgressThickness(thicknessDp) }
     }
 
     /** Clears the one-shot cleanup notice once it has been shown. */

@@ -9,8 +9,6 @@ import coil3.size.Precision
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /**
  * Fetches a detail image into Coil's disk cache **before** the visible request asks for it.
@@ -61,9 +59,11 @@ class ImagePreloader(
     suspend fun preload(post: Post, quality: ImageQuality, widthPx: Int, heightPx: Int): Boolean {
         val url = post.imageUrl(quality)
         if (url.isBlank() || widthPx <= 0 || heightPx <= 0) return false
-        // Queued rather than rejected: a tile that scrolls out cancels its waiter, so a fast
-        // flick leaves no prefetch behind and the tiles still on screen move up the queue.
-        return gate.withPermit { fetch(url, widthPx, heightPx) }
+        // Queued rather than rejected, and newest-first: a tile that scrolls out drops out of
+        // the queue when its coroutine is cancelled, and the tiles the user has just flicked
+        // to are served ahead of any that are still waiting from the screen they left - see
+        // [PrefetchQueue] for why the plain semaphore got that backwards.
+        return gate.run { fetch(url, widthPx, heightPx) }
     }
 
     /** The actual fetch, once the gate has been passed. */
@@ -132,10 +132,12 @@ class ImagePreloader(
         const val MAX_CONCURRENT_PREFETCHES = 6
 
         /**
-         * Process-wide, so every tile's preloader competes for the same pair of slots.
-         * See [ImagePreloader.gate].
+         * Process-wide, so every tile's preloader competes for the same slots.
+         *
+         * Newest-first - see [PrefetchQueue]: a flick across screens was leaving the new
+         * tiles queued behind the ones the user had already left.
          */
-        val gate = Semaphore(permits = MAX_CONCURRENT_PREFETCHES)
+        val gate = PrefetchQueue(permits = MAX_CONCURRENT_PREFETCHES)
     }
 }
 

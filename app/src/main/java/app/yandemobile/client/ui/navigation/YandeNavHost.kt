@@ -50,6 +50,7 @@ import app.yandemobile.client.feature.search.SearchRoute
 import app.yandemobile.client.feature.update.UpdateDialog
 import app.yandemobile.client.feature.update.UpdateViewModel
 import app.yandemobile.client.ui.components.AppBottomBar
+import app.yandemobile.client.ui.components.LocalLoadProgress
 import app.yandemobile.client.ui.components.LocalProgressiveImages
 import app.yandemobile.client.ui.components.LocalRevealGlare
 import app.yandemobile.client.ui.components.PagerBar
@@ -177,6 +178,8 @@ fun YandeNavHost(
             LocalProgressiveImages provides settings.progressiveDetailLoad,
             // The reveal glare's look, likewise read by the tiles and the detail page.
             LocalRevealGlare provides settings.revealGlare,
+            // The loading bar's look - independent of the glare above.
+            LocalLoadProgress provides settings.loadProgress,
         ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -401,6 +404,9 @@ fun YandeNavHost(
         onGlareColor = themeViewModel::setGlareColor,
         onGlareIntensity = themeViewModel::setGlareIntensity,
         onGlareWidth = themeViewModel::setGlareWidth,
+        onLoadProgressEnabled = themeViewModel::setLoadProgressEnabled,
+        onLoadProgressColor = themeViewModel::setLoadProgressColor,
+        onLoadProgressThickness = themeViewModel::setLoadProgressThickness,
         onExclusiveNoticeShown = themeViewModel::consumeExclusiveNotice,
         onClearCache = themeViewModel::clearCache,
         onImageCacheProfile = themeViewModel::setImageCacheProfile,

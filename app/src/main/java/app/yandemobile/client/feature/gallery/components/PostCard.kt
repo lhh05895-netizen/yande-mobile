@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -56,7 +57,11 @@ import app.yandemobile.client.R
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.util.ImagePreloader
+import app.yandemobile.client.core.util.ImageProgressTracker
+import app.yandemobile.client.core.util.RevealMemory
 import app.yandemobile.client.core.util.fallbackQuality
+import app.yandemobile.client.ui.components.IndeterminateOrFraction
+import app.yandemobile.client.ui.components.LocalLoadProgress
 import app.yandemobile.client.ui.components.LocalProgressiveImages
 import app.yandemobile.client.ui.components.LocalRevealGlare
 import app.yandemobile.client.ui.components.isPostVisible
@@ -357,9 +362,10 @@ fun PostCard(
         val sharpenSweep = remember { Animatable(0f) }
         // The zoom half of the reveal: the picture swells slightly and eases back.
         val revealScale = remember { Animatable(1f) }
-        // Latched on the first successful load of this tile. Keyed on the tile and the URL
-        // so a recycled slot starts fresh.
-        var revealed by remember(post.id, displayUrl) { mutableStateOf(false) }
+        // Whether this picture has already played its reveal is not kept here - see
+        // [RevealMemory] for why a `remember` flag could not work: a lazy grid disposes the
+        // tiles that scroll off screen, so the flag was rebuilt on every re-entry and the
+        // glare fired again each time the user scrolled back.
 
         // Triggered from the image's own onSuccess below rather than from a state flag.
         //
@@ -367,8 +373,11 @@ fun PostCard(
         // preview would otherwise trigger a second glare mid-flight, and two glares in a row
         // is noise rather than a moment. See [onImageLoaded].
         val playReveal = {
-            if (!revealed) {
-                revealed = true
+            // `consume` both asks and marks: true the first time this post arrives at this
+            // quality in this spot, false for every later onSuccess - including the ones
+            // fired when the tile is disposed and re-created by a scroll. The spot is part
+            // of the key so the detail page gets its own reveal even at the same quality.
+            if (RevealMemory.consume(post.id, quality, RevealMemory.RevealSpot.GRID)) {
                 scope.launch {
                     launch {
                         sharpenSweep.snapTo(0f)
@@ -437,6 +446,41 @@ fun PostCard(
         // the controls are never obscured, and only while it is running - an idle tile (which
         // is nearly always) composes nothing extra at all.
         //
+        // ## The loading bar, and why it cannot overlap the glare
+        //
+        // The bar is drawn only while bytes are still moving for the **chosen** rendition.
+        // The moment the transfer ends the tracker drops the entry, the bar vanishes, and
+        // only then does `onSuccess` fire and the glare start. The two are never on screen
+        // together - see [revealed], which latches on completion and gates the glare.
+        //
+        // Only the chosen rendition is tracked (`imageUrl`), never the fallback: with
+        // progressive loading on, the cheap preview arrives first, and drawing a bar for it
+        // would show the bar starting over in the middle of the tile's life.
+        //
+        // A cached picture has no in-flight bytes at all, so the bar never appears for it -
+        // which is right: there is no wait to make legible.
+        //
+        // Read from the tracker state map. Reading it here is what recomposes the tile as
+        // the number moves; the tile is redrawn, not relaid out - the bar is drawn, not
+        // laid out.
+        // ### Why this reads `imageUrl` and not `displayUrl`
+        //
+        // The bytes being waited for are always the **chosen** rendition's - with progressive
+        // loading on they are fetched by the preloader, which requests `imageUrl` too. An
+        // earlier version gated on `displayUrl == imageUrl`, which is false for exactly that
+        // case (displayUrl is the cheap fallback), so the bar never appeared while a fallback
+        // was showing: the one scenario it was written for.
+        //
+        // Never drawn for the cheap rendition itself: it lands first and quickly, and a bar
+        // for it would appear and then restart the instant the real image began.
+        val progressPrefs = LocalLoadProgress.current
+        val loadFraction = if (progressPrefs.enabled) {
+            ImageProgressTracker.progressOf(imageUrl)
+        } else {
+            null
+        }
+        val barColor = progressPrefs.color?.tint() ?: glare.color.tint()
+
         // One wide diagonal band, not a hairline: a thin sweep along the bottom edge was
         // tried first and vanished in practice - it was too small to notice on a tile the
         // eye is only passing over, and it read like a progress bar. A broad band sliding
@@ -506,6 +550,26 @@ fun PostCard(
                             size = Size(w, h),
                         )
                     },
+            )
+        }
+
+        // The loading bar. Drawn along the bottom edge of the tile and only while its bytes
+        // are still moving - see the note above about why it and the glare never coexist.
+        //
+        // Two shapes:
+        // * a known total -> a bar that fills from the left, which is the honest reading of
+        //   "how much longer";
+        // * no total (a chunked response) -> a short segment sliding back and forth, the
+        //   standard way to say "still going" without inventing a denominator.
+        if (loadFraction != null) {
+            val thickness = progressPrefs.thicknessDp.dp
+            IndeterminateOrFraction(
+                fraction = loadFraction,
+                color = barColor,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(thickness),
             )
         }
 

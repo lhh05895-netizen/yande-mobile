@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import app.yandemobile.client.core.database.entity.DownloadCollectionEntity
 import app.yandemobile.client.core.database.entity.FavoriteFolderEntity
 import app.yandemobile.client.core.model.ImageQuality
+import app.yandemobile.client.core.model.LoadProgress
 import app.yandemobile.client.core.model.Rating
 import app.yandemobile.client.core.model.RevealGlare
 import app.yandemobile.client.core.model.RevealGlareColor
@@ -323,6 +324,41 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[KEY_GLARE_WIDTH] = width.coerceIn(0f, 1f) }
     }
 
+    /**
+     * How the "bytes are still arriving" bar looks.
+     *
+     * Independent of the glare: turning this off leaves the reveal animation untouched.
+     * See [LoadProgress].
+     */
+    val loadProgress: Flow<LoadProgress> = dataStore.data
+        .map { prefs ->
+            LoadProgress.fromStorage(
+                enabledRaw = prefs[KEY_PROGRESS_ENABLED],
+                colorRaw = prefs[KEY_PROGRESS_COLOR],
+                thicknessRaw = prefs[KEY_PROGRESS_THICKNESS],
+            )
+        }
+
+    suspend fun setLoadProgressEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_PROGRESS_ENABLED] = enabled }
+    }
+
+    /** @param color null to follow the glare's colour. */
+    suspend fun setLoadProgressColor(color: RevealGlareColor?) {
+        dataStore.edit {
+            if (color == null) it.remove(KEY_PROGRESS_COLOR) else it[KEY_PROGRESS_COLOR] = color.name
+        }
+    }
+
+    suspend fun setLoadProgressThickness(thicknessDp: Float) {
+        dataStore.edit {
+            it[KEY_PROGRESS_THICKNESS] = thicknessDp.coerceIn(
+                LoadProgress.MIN_THICKNESS_DP,
+                LoadProgress.MAX_THICKNESS_DP,
+            )
+        }
+    }
+
     suspend fun setImageCacheProfile(profile: ImageCacheProfile) {
         dataStore.edit { it[KEY_IMAGE_CACHE_PROFILE] = profile.name }
     }
@@ -355,6 +391,9 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         private val KEY_GLARE_COLOR = stringPreferencesKey("reveal_glare_color")
         private val KEY_GLARE_INTENSITY = floatPreferencesKey("reveal_glare_intensity")
         private val KEY_GLARE_WIDTH = floatPreferencesKey("reveal_glare_width")
+        private val KEY_PROGRESS_ENABLED = booleanPreferencesKey("load_progress_enabled")
+        private val KEY_PROGRESS_COLOR = stringPreferencesKey("load_progress_color")
+        private val KEY_PROGRESS_THICKNESS = floatPreferencesKey("load_progress_thickness")
         private val KEY_GRID_STYLE = stringPreferencesKey("grid_style")
         private val KEY_GRID_SPACING = intPreferencesKey("grid_spacing")
         private val KEY_IMAGE_CACHE_PROFILE = stringPreferencesKey("image_cache_profile")

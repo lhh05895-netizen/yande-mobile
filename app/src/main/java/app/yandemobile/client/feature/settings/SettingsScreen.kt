@@ -65,6 +65,7 @@ import app.yandemobile.client.core.data.ImageCacheProfile
 import app.yandemobile.client.core.data.SettingsRepository
 import app.yandemobile.client.core.data.ThemeMode
 import app.yandemobile.client.core.model.ImageQuality
+import app.yandemobile.client.core.model.LoadProgress
 import app.yandemobile.client.core.model.RevealGlare
 import app.yandemobile.client.core.model.RevealGlareColor
 import app.yandemobile.client.core.util.ImageCacheManager
@@ -102,6 +103,9 @@ fun SettingsRoute(
     onGlareColor: (RevealGlareColor) -> Unit,
     onGlareIntensity: (Float) -> Unit,
     onGlareWidth: (Float) -> Unit,
+    onLoadProgressEnabled: (Boolean) -> Unit,
+    onLoadProgressColor: (RevealGlareColor?) -> Unit,
+    onLoadProgressThickness: (Float) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -128,6 +132,9 @@ fun SettingsRoute(
         onGlareColor = onGlareColor,
         onGlareIntensity = onGlareIntensity,
         onGlareWidth = onGlareWidth,
+        onLoadProgressEnabled = onLoadProgressEnabled,
+        onLoadProgressColor = onLoadProgressColor,
+        onLoadProgressThickness = onLoadProgressThickness,
         onExclusiveNoticeShown = onExclusiveNoticeShown,
         onClearCache = onClearCache,
         onImageCacheProfile = onImageCacheProfile,
@@ -158,6 +165,9 @@ fun SettingsScreen(
     onGlareColor: (RevealGlareColor) -> Unit,
     onGlareIntensity: (Float) -> Unit,
     onGlareWidth: (Float) -> Unit,
+    onLoadProgressEnabled: (Boolean) -> Unit,
+    onLoadProgressColor: (RevealGlareColor?) -> Unit,
+    onLoadProgressThickness: (Float) -> Unit,
     onExclusiveNoticeShown: () -> Unit,
     onClearCache: () -> Unit,
     onImageCacheProfile: (ImageCacheProfile) -> Unit,
@@ -329,6 +339,17 @@ fun SettingsScreen(
                     onClick = { sheet = SettingsSheet.Glare },
                     testTag = TAG_GLARE,
                 )
+                RowDivider()
+                ValueRow(
+                    title = "加载进度",
+                    value = if (settings.loadProgress.enabled) {
+                        "开启 · ${settings.loadProgress.thicknessDp.toInt()} 像素"
+                    } else {
+                        "已关闭"
+                    },
+                    onClick = { sheet = SettingsSheet.LoadProgress },
+                    testTag = TAG_LOAD_PROGRESS,
+                )
             }
 
             // Both qualities here are "how it looks while I am looking at it": nothing is
@@ -430,9 +451,9 @@ fun SettingsScreen(
                 )
                 RowDivider()
                 SwitchRow(
-                    title = "详情页先出模糊图",
+                    title = "先出预览图",
                     subtitle = if (settings.progressiveDetailLoad) {
-                        "已开启：先显示省流量画质，再换成所选画质"
+                        "已开启：先显示预览图，再换成所选画质"
                     } else {
                         "已关闭：直接加载所选画质"
                     },
@@ -440,11 +461,12 @@ fun SettingsScreen(
                     onCheckedChange = onProgressiveDetailLoad,
                     // Same reasoning as the switch above it: this one spends data too, so
                     // the detail says what it costs rather than only what it does.
-                    detail = "开启后，打开图片详情时会先把省流量的缩略图显示出来，" +
-                        "同时在后台下载你在「详情页画质」里选的画质，下好之后自动替换上去。\n\n" +
-                        "适合网路慢的时候：不用盯着一片空白等大图。\n\n" +
-                        "注意：因为一前一后要下两张图，流量会比直接加载大图多。" +
-                        "网路好的时候没必要开，关掉就是原来的直接加载。",
+                    detail = "开启后，列表和详情页的图片都会先加载一张小尺寸的预览图，" +
+                        "让你马上看到内容；同时后台下载你在「列表画质」「详情页画质」里选的那张，" +
+                        "下好后自动替换上去。\n\n" +
+                        "适合网速慢的时候：不用对着一片空白等大图。\n\n" +
+                        "注意：一前一后要下两张图，流量会比直接加载多。" +
+                        "网速好时没必要开。关闭后就是直接加载所选画质。",
                 )
             }
 
@@ -522,6 +544,15 @@ fun SettingsScreen(
             onColor = onGlareColor,
             onIntensity = onGlareIntensity,
             onWidth = onGlareWidth,
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.LoadProgress -> LoadProgressSheet(
+            progress = settings.loadProgress,
+            glareColor = settings.revealGlare.color,
+            onEnabled = onLoadProgressEnabled,
+            onColor = onLoadProgressColor,
+            onThickness = onLoadProgressThickness,
             onDismiss = { sheet = null },
         )
 
@@ -917,6 +948,7 @@ const val TAG_CHECK_UPDATE = "settings_check_update"
 const val TAG_BACKUP_DATA = "settings_backup_data"
 const val TAG_THEME = "settings_theme"
 const val TAG_GLARE = "settings_glare"
+const val TAG_LOAD_PROGRESS = "settings_load_progress"
 const val TAG_GRID_STYLE = "settings_grid_style"
 const val TAG_GRID_SPACING = "settings_grid_spacing"
 const val TAG_GRID_QUALITY = "settings_grid_quality"
@@ -1224,6 +1256,7 @@ private fun SwitchRow(
 private enum class SettingsSheet {
     Theme,
     Glare,
+    LoadProgress,
     Grid,
     Spacing,
     GridQuality,
@@ -1391,6 +1424,122 @@ private fun <T> ChoiceSheet(
 }
 
 /**
+ * Picks how the "bytes are still arriving" bar looks.
+ *
+ * A switch, a colour and a thickness - the same shape as [GlareSheet], so the two rows in
+ * the appearance group open panels that read the same way.
+ *
+ * The colour list starts with a "follow the glare" option: the bar and the reveal are two
+ * halves of one event, and one colour driving both is the coherent default. Picking an
+ * explicit colour decouples them, and that choice is kept independent.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun LoadProgressSheet(
+    progress: LoadProgress,
+    /** The glare's colour, shown on the "follow" swatch so it can be previewed. */
+    glareColor: RevealGlareColor,
+    onEnabled: (Boolean) -> Unit,
+    onColor: (RevealGlareColor?) -> Unit,
+    onThickness: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = Radius.sheetShape,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = Spacing.xl),
+        ) {
+            Text(
+                text = "加载进度",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            )
+            Text(
+                text = "所选画质还在下载时，用一条进度条显示它还要多久。" +
+                    "列表和详情页都会显示，不会遮挡画面。加载完成后进度条消失，接上到达光效。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.lg),
+            )
+
+            // The switch first: with it off nothing else on this panel does anything, so
+            // putting the controls below it matches the order they take effect in.
+            SwitchRow(
+                title = "显示加载进度",
+                subtitle = if (progress.enabled) {
+                    "已开启"
+                } else {
+                    "已关闭：不显示进度条，到达光效不受影响"
+                },
+                checked = progress.enabled,
+                onCheckedChange = onEnabled,
+            )
+
+            if (progress.enabled) {
+                GlareSlider(
+                    label = "粗细",
+                    value = (progress.thicknessDp - LoadProgress.MIN_THICKNESS_DP) /
+                        (LoadProgress.MAX_THICKNESS_DP - LoadProgress.MIN_THICKNESS_DP),
+                    valueLabel = "${progress.thicknessDp.toInt()} 像素",
+                    onValueChange = { fraction ->
+                        onThickness(
+                            LoadProgress.MIN_THICKNESS_DP +
+                                fraction * (LoadProgress.MAX_THICKNESS_DP - LoadProgress.MIN_THICKNESS_DP),
+                        )
+                    },
+                )
+
+                Text(
+                    text = "颜色",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(
+                        start = Spacing.lg,
+                        end = Spacing.lg,
+                        top = Spacing.md,
+                    ),
+                )
+                Text(
+                    text = "第一格是跟随「到达光效」的颜色，后面的可以单独指定。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.lg),
+                )
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    // "Follow" first, then the fixed colours. `null` is the follow choice;
+                    // the swatch shows the glare's own colour so it previews what will be
+                    // drawn without having to go and look.
+                    GlareSwatch(
+                        color = glareColor,
+                        selected = progress.color == null,
+                        onClick = { onColor(null) },
+                    )
+                    RevealGlareColor.entries.forEach { color ->
+                        GlareSwatch(
+                            color = color,
+                            selected = color == progress.color,
+                            onClick = { onColor(color) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Picks how the "picture just arrived" glare looks.
  *
  * Three controls: a colour family, a strength and a width. No free colour picker on purpose -
@@ -1434,6 +1583,12 @@ private fun GlareSheet(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
             )
+            Text(
+                text = "图片加载完成时，一道斜光从画面上掠过。每张图在每个位置只会播一次。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.lg),
+            )
 
             GlareSlider(
                 label = "强度",
@@ -1452,6 +1607,15 @@ private fun GlareSheet(
             // sliders above are refinement. Putting the swatches first (as this did) left
             // the width slider half off the bottom edge of a half-height sheet - the control
             // that was least likely to be found was the one that could not be grabbed.
+            Text(
+                text = "颜色",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(
+                    start = Spacing.lg,
+                    end = Spacing.lg,
+                    top = Spacing.md,
+                ),
+            )
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.sm),
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),

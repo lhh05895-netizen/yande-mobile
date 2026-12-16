@@ -13,6 +13,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -43,7 +45,11 @@ import androidx.compose.ui.unit.dp
 import app.yandemobile.client.core.model.ImageQuality
 import app.yandemobile.client.core.model.Post
 import app.yandemobile.client.core.util.ImagePreloader
+import app.yandemobile.client.core.util.ImageProgressTracker
+import app.yandemobile.client.core.util.RevealMemory
 import app.yandemobile.client.core.util.fallbackQuality
+import app.yandemobile.client.ui.components.IndeterminateOrFraction
+import app.yandemobile.client.ui.components.LocalLoadProgress
 import app.yandemobile.client.ui.components.LocalRevealGlare
 import app.yandemobile.client.ui.theme.tint
 import coil3.compose.SubcomposeAsyncImage
@@ -72,6 +78,15 @@ private const val SHARPEN_SWEEP_MILLIS = 1060
 
 /** Opacity of the glare's tinted flanks. Higher than the core - see the grid tile. */
 private const val TINT_ALPHA = 0.55f
+
+/**
+ * Width of the centred loading bar, as a fraction of the screen.
+ *
+ * Not full width: a bar that spans the whole screen reads as a chrome element, while a
+ * shorter one looks like it belongs to the picture being fetched and leaves the rest of the
+ * screen as pure black.
+ */
+private const val CENTER_PROGRESS_WIDTH_FRACTION = 0.5f
 
 /** Opacity of the band's white core. Milder than the tile's - this fills the screen. */
 private const val CORE_ALPHA = 0.32f
@@ -178,11 +193,20 @@ fun ZoomableImage(
     val sharpenSweep = remember { Animatable(0f) }
     // The zoom half of the reveal.
     val revealScale = remember { Animatable(1f) }
-    var revealed by remember(post.id, displayUrl) { mutableStateOf(false) }
+    // Whether this picture has already played its reveal is kept in [RevealMemory], not in
+    // a `remember` flag: the pager disposes pages that scroll out of view, so the flag was
+    // rebuilt on every re-entry and a page swiped away from and back to played again.
     val scope = rememberCoroutineScope()
     val playReveal = {
-        if (!revealed) {
-            revealed = true
+        // The spot and the quality are both part of the key: this page gets its own reveal
+        // even when the grid already played for the same work and the same quality - opening
+        // a picture full screen is a new arrival. `SAMPLE` stands in when no quality was
+        // supplied - the same default the prefetch below uses.
+        if (RevealMemory.consume(
+            post.id,
+            quality ?: ImageQuality.SAMPLE,
+            RevealMemory.RevealSpot.DETAIL,
+        )) {
             scope.launch {
                 launch {
                     sharpenSweep.snapTo(0f)
@@ -411,8 +435,54 @@ fun ZoomableImage(
                     }
                 },
             loading = {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(32.dp), color = Color.White)
+                // ## Two shapes, chosen by what the user can already see
+                //
+                // This slot only runs when there is **nothing on screen yet** - the
+                // progressive-load fallback (when there is one) would have put a picture in
+                // the success branch instead, so arriving here means the page is black.
+                //
+                // With nothing to look at, the centre of the screen is where the eye is,
+                // and a bar there is much easier to read than a thin line on the bottom
+                // edge - which is what this used to draw, alongside a spinner. Two
+                // indicators for one wait was one too many, and the spinner said nothing
+                // about how long was left.
+                //
+                // When a fallback *is* on screen the bar moves to the picture's bottom edge
+                // instead - see the overlay below - so it never covers the artwork the user
+                // is already looking at.
+                val prefs = LocalLoadProgress.current
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (prefs.enabled) {
+                        // The **chosen** rendition's progress, not the visible one's: this
+                        // slot only runs while the screen is still black, and the thing the
+                        // user is waiting for is the picture they asked for.
+                        //
+                        // A null reading is treated as 0%, not as "nothing to show". This
+                        // slot is on screen precisely while the wait is happening; a missing
+                        // tracker entry means the first byte has not arrived yet (or the
+                        // request is queued behind another), which is the one moment the
+                        // user most needs to see that something is under way. Drawing the
+                        // empty track covers it.
+                        val fraction = ImageProgressTracker.progressOf(imageUrl) ?: 0f
+                        IndeterminateOrFraction(
+                            fraction = fraction,
+                            color = prefs.color?.tint() ?: glare.color.tint(),
+                            modifier = Modifier
+                                .fillMaxWidth(CENTER_PROGRESS_WIDTH_FRACTION)
+                                .height(prefs.thicknessDp.dp),
+                        )
+                    } else {
+                        // The user turned the progress bar off. The spinner is what shows
+                        // that something is happening at all, so it stays as the fallback
+                        // rather than leaving a black screen.
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(32.dp),
+                            color = Color.White,
+                        )
+                    }
                 }
             },
             error = {
@@ -468,6 +538,46 @@ fun ZoomableImage(
                             size = Size(w, h),
                         )
                     },
+            )
+        }
+
+        // The loading bar for a page that already has a picture on screen - the
+        // progressive-load case, where a cheap rendition is showing and the chosen one is
+        // still arriving.
+        //
+        // ### Why this reads `imageUrl` and not `displayUrl`
+        //
+        // The bytes being waited for are always the **chosen** rendition's - with
+        // progressive loading on they are fetched by the preloader, which requests
+        // `imageUrl` too. The previous version gated on `displayUrl == imageUrl`, which is
+        // false for exactly this case (displayUrl is the cheap fallback), so the bar never
+        // appeared while a fallback was showing: the one scenario it was written for.
+        //
+        // ### The shape, and why it is not the same as the black-screen case
+        //
+        // Here there is already a photograph on screen, so the bar must not cover it. It
+        // runs along the bottom edge instead - see the black-screen case in the `loading`
+        // slot for the centred form.
+        //
+        // It is drawn only while the chosen rendition is genuinely in flight: the track entry
+        // exists from the first byte to the last and is dropped on completion, at which point
+        // `onSuccess` fires and the reveal glare takes over. The two never overlap.
+        val progressPrefs = LocalLoadProgress.current
+        val targetInFlight = if (progressPrefs.enabled) {
+            ImageProgressTracker.progressOf(imageUrl)
+        } else {
+            null
+        }
+        // Only when a fallback is actually on screen: with no fallback the picture area is
+        // black and the centred bar in the `loading` slot owns this state instead.
+        if (targetInFlight != null && displayUrl != imageUrl) {
+            IndeterminateOrFraction(
+                fraction = targetInFlight,
+                color = progressPrefs.color?.tint() ?: glare.color.tint(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(progressPrefs.thicknessDp.dp),
             )
         }
         }

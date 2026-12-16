@@ -82,6 +82,14 @@ class ImageLoaderProvider(
         okHttpClient().newBuilder()
             .readTimeout(IMAGE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .callTimeout(IMAGE_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            // Counts bytes as Coil reads them and publishes the fraction to
+            // [ImageProgressTracker]. Added here, on the client every image request goes
+            // through, so the loading bar works for the visible request and for the
+            // preloader alike - see
+            // [app.yandemobile.client.core.network.ImageProgressInterceptor].
+            .addNetworkInterceptor(
+                app.yandemobile.client.core.network.ImageProgressInterceptor()
+            )
             .build()
     }
 

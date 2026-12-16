@@ -46,10 +46,10 @@ android {
         // tracked files. Android refuses to install an APK whose versionCode does not
         // exceed the installed one, so this must be incremented for every published
         // build; the in-app updater compares versionName, which is why both move together.
-        // Current: 1.2.6. Same schema as 1.2.5 (still version 11), so upgrading from
+        // Current: 1.3.0. Same schema as 1.2.6 (still version 11), so upgrading from
         // any earlier release migrates in place and keeps every row.
-        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10206
-        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.2.6"
+        versionCode = signingProperties.getProperty("YANDE_VERSION_CODE")?.toIntOrNull() ?: 10300
+        versionName = signingProperties.getProperty("YANDE_VERSION_NAME") ?: "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
