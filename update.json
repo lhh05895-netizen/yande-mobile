@@ -1,6 +1,6 @@
 {
-  "version": "1.3.0",
-  "notes": "新增图片加载进度条：清晰图加载时显示进度，加载完成由光斑效果接上；同时优化预取队列，看图更顺畅。",
-  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.3.0/yande-mobile-1.3.0.apk",
+  "version": "1.3.1",
+  "notes": "修复更新安装时可能提示「已安装更高版本」的问题：现在安装前会校验下载到的安装包版本，若拿到的是旧版本会明确提示并自动丢弃，可重新下载。",
+  "apkUrl": "https://github.com/lhh05895-netizen/yande-mobile/releases/download/v1.3.1/yande-mobile-1.3.1.apk",
   "apkSize": 3834639
 }

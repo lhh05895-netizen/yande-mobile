@@ -2,6 +2,7 @@ package app.yandemobile.client.core.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -366,6 +367,23 @@ class UpdateManager(
             return@withContext "安装包已失效，请重新下载"
         }
 
+        // The downloaded APK must actually be newer than what is installed.
+        //
+        // Without this the check is left to the system installer, which sees a package of
+        // the same or older version and reports "已安装相同版本" / "已安装更高版本" — accurate
+        // but impossible to act on, because it names the *installed* build rather than the
+        // fact that the download was stale. Behind a caching proxy that is exactly what
+        // happens: the feed advertises the new version while the transfer serves a copy of
+        // an older one, and nothing in the app noticed.
+        //
+        // Caught here it becomes one sentence the user can act on, and the stale file is
+        // dropped so a retry cannot reuse it.
+        val versionCode = apkVersionCode(file)
+        if (versionCode != null && versionCode <= BuildConfig.VERSION_CODE.toLong()) {
+            runCatching { file.delete() }
+            return@withContext "下载到的安装包是旧版本，请重新下载"
+        }
+
         // Off the main thread: this copies the database file.
         if (!DatabaseBackup.snapshot(context)) {
             return@withContext "无法备份本地数据，已取消安装"
@@ -403,6 +421,30 @@ class UpdateManager(
      * installer to read it, and app-private storage needs no permission on any API level.
      */
     private fun apkFile(): File = File(context.cacheDir, APK_FILE_NAME)
+
+    /**
+     * Reads the `versionCode` out of a downloaded APK, or null when it cannot be read.
+     *
+     * `getPackageArchiveInfo` parses the manifest without installing or running anything,
+     * which is what makes it usable as a pre-flight check. Null means the file is not a
+     * readable APK at all — a truncated download or an HTML error page saved as `.apk` —
+     * and the caller treats that as "let the installer decide" rather than pretending to
+     * know, because a null here is a different failure from a stale version.
+     */
+    private fun apkVersionCode(apk: File): Long? = runCatching {
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageArchiveInfo(
+            apk.absolutePath,
+            PackageManager.GET_META_DATA,
+        ) ?: return@runCatching null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }.getOrNull()
 
     private companion object {
         const val APK_FILE_NAME = "update.apk"
